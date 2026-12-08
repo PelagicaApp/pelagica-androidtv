@@ -11,20 +11,27 @@ import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.authenticateUserByName
 import org.jellyfin.sdk.api.client.extensions.authenticateWithQuickConnect
 import org.jellyfin.sdk.api.client.extensions.authenticationApi
+import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.api.client.extensions.sessionApi
 import org.jellyfin.sdk.api.client.extensions.userApi
+import org.jellyfin.sdk.api.client.extensions.userViewApi
 import org.jellyfin.sdk.createJellyfin
 import org.jellyfin.sdk.discovery.RecommendedServerInfo
 import org.jellyfin.sdk.discovery.RecommendedServerInfoScore
 import org.jellyfin.sdk.discovery.RecommendedServerIssue
 import org.jellyfin.sdk.model.ClientInfo
 import org.jellyfin.sdk.model.api.AuthenticationResult
+import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ImageType
+import java.util.UUID
 
 data class DiscoveredServer(val name: String, val address: String)
 
 data class Server(val address: String, val name: String)
 
 data class Session(val server: Server, val username: String)
+
+data class Library(val id: UUID, val name: String, val imageUrl: String?)
 
 data class QuickConnectCode(val code: String, val secret: String)
 
@@ -176,6 +183,28 @@ class JellyfinRepository(context: Context) {
         }
     }
 
+    /** The current user's libraries, limited to the types the app can browse. */
+    suspend fun libraries(): List<Library> {
+        val views = try {
+            api.userViewApi.getUserViews().content.items
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not load libraries (HTTP ${e.status})")
+        } catch (e: Exception) {
+            throw JellyfinException("Could not reach the server")
+        }
+        return views
+            .filter { it.collectionType in SUPPORTED_LIBRARY_TYPES }
+            .map { view ->
+                Library(
+                    id = view.id,
+                    name = view.name ?: "Library",
+                    imageUrl = view.imageTags?.get(ImageType.PRIMARY)?.let { tag ->
+                        api.imageApi.getItemImageUrl(view.id, ImageType.PRIMARY, maxWidth = 960, tag = tag)
+                    },
+                )
+            }
+    }
+
     suspend fun signOut() {
         runCatching { api.sessionApi.reportSessionEnded() }
         clearToken()
@@ -210,6 +239,12 @@ class JellyfinRepository(context: Context) {
             RecommendedServerInfoScore.GREAT,
             RecommendedServerInfoScore.GOOD,
             RecommendedServerInfoScore.OK,
+        )
+
+        val SUPPORTED_LIBRARY_TYPES = setOf(
+            CollectionType.MOVIES,
+            CollectionType.TVSHOWS,
+            CollectionType.BOXSETS,
         )
 
         const val KEY_ADDRESS = "server_address"

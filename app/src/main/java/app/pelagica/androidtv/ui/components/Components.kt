@@ -76,7 +76,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 
-private val CornerRadius = 12.dp
+internal val CornerRadius = 12.dp
 private val RingWidth = 3.dp
 private val RingGap = 3.dp
 
@@ -85,7 +85,7 @@ private val RingGap = 3.dp
  * control's edge. Space for the ring is always reserved so focusing never shifts layout.
  */
 @Composable
-private fun Modifier.focusRing(focused: Boolean, radius: Dp = CornerRadius): Modifier {
+internal fun Modifier.focusRing(focused: Boolean, radius: Dp = CornerRadius): Modifier {
     val color by animateColorAsState(
         targetValue = if (focused) FocusRing else Color.Transparent,
         label = "focusRing",

@@ -52,6 +52,9 @@ dependencies {
     implementation(libs.slf4j.android)
     // QR code for Quick Connect
     implementation(libs.zxing.core)
+    // Image loading for posters and library artwork
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
