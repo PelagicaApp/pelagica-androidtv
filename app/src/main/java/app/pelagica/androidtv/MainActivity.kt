@@ -8,6 +8,7 @@ import app.pelagica.androidtv.ui.theme.PelagicaTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_Pelagica)
         super.onCreate(savedInstanceState)
         setContent {
             PelagicaTheme(isInDarkTheme = true) {
