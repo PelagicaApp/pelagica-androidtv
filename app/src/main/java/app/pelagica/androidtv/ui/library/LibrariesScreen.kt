@@ -23,6 +23,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -57,7 +60,9 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
     var attempt by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LibrariesState>(LibrariesState.Loading) }
     var browsing by remember { mutableStateOf<LibraryBrowseState?>(null) }
-    val openItems = remember { mutableStateListOf<UUID>() }
+    // Saved so the screen survives the activity being recreated while the player is open.
+    var browsedLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val openItems = rememberSaveable(saver = UuidListSaver) { mutableStateListOf() }
     var returnToItem by remember { mutableStateOf<UUID?>(null) }
     var returnTo by remember { mutableStateOf<UUID?>(null) }
     val gridState = rememberLazyGridState()
@@ -65,7 +70,12 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
     LaunchedEffect(attempt) {
         state = LibrariesState.Loading
         state = runCatching { jellyfin.libraries() }.fold(
-            onSuccess = { LibrariesState.Loaded(it) },
+            onSuccess = { libraries ->
+                if (browsing == null) {
+                    browsing = libraries.firstOrNull { it.id.toString() == browsedLibraryId }?.let(::LibraryBrowseState)
+                }
+                LibrariesState.Loaded(libraries)
+            },
             onFailure = { LibrariesState.Failed(it.message ?: "Could not load libraries") },
         )
     }
@@ -92,6 +102,7 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
             onBack = {
                 returnTo = browse.library.id
                 browsing = null
+                browsedLibraryId = null
             },
             focusItemId = returnToItem,
             onItemFocused = { returnToItem = null },
@@ -133,7 +144,10 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
                         val focusRequester = remember { FocusRequester() }
                         LibraryCard(
                             library = library,
-                            onClick = { browsing = LibraryBrowseState(library) },
+                            onClick = {
+                                browsing = LibraryBrowseState(library)
+                                browsedLibraryId = library.id.toString()
+                            },
                             modifier = Modifier.focusRequester(focusRequester),
                         )
                         if (returnTo == library.id) {
@@ -188,3 +202,8 @@ private fun LibraryCard(library: Library, onClick: () -> Unit, modifier: Modifie
         )
     }
 }
+
+private val UuidListSaver = listSaver<SnapshotStateList<UUID>, String>(
+    save = { list -> list.map(UUID::toString) },
+    restore = { saved -> mutableStateListOf(*saved.map(UUID::fromString).toTypedArray()) },
+)

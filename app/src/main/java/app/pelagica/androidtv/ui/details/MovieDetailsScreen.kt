@@ -1,6 +1,8 @@
 package app.pelagica.androidtv.ui.details
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +74,7 @@ import app.pelagica.androidtv.ui.components.PelagicaButton
 import app.pelagica.androidtv.ui.components.PosterRatio
 import app.pelagica.androidtv.ui.components.Spinner
 import app.pelagica.androidtv.ui.main.TopBarInset
+import app.pelagica.androidtv.ui.player.PlayerActivity
 import app.pelagica.androidtv.ui.theme.Background
 import app.pelagica.androidtv.ui.theme.ButtonContent
 import app.pelagica.androidtv.ui.theme.ErrorRed
@@ -101,6 +105,17 @@ internal fun MovieDetailsScreen(
 
     var attempt by remember { mutableIntStateOf(0) }
     var state by remember(itemId) { mutableStateOf<DetailsState>(DetailsState.Loading) }
+
+    // Reload quietly after playback, so resume points and watched state are current.
+    var playbackFinished by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val player = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        playbackFinished++
+    }
+    LaunchedEffect(playbackFinished) {
+        val loaded = state as? DetailsState.Loaded ?: return@LaunchedEffect
+        runCatching { jellyfin.movieDetails(itemId) }.onSuccess { state = loaded.copy(details = it) }
+    }
 
     LaunchedEffect(itemId, attempt) {
         state = DetailsState.Loading
@@ -153,6 +168,8 @@ internal fun MovieDetailsScreen(
             onToggleWatchlist = { jellyfin.setOnWatchlist(current.details.id, it) },
             jellyfin = jellyfin,
             onOpenItem = onOpenItem,
+            onPlay = { player.launch(PlayerActivity.intent(context, it)) },
+            refreshKey = playbackFinished,
         )
     }
 }
@@ -165,6 +182,8 @@ private fun MovieDetailsContent(
     onToggleWatchlist: suspend (Boolean) -> Boolean,
     jellyfin: JellyfinRepository,
     onOpenItem: (UUID) -> Unit,
+    onPlay: (UUID) -> Unit,
+    refreshKey: Int,
 ) {
     val scope = rememberCoroutineScope()
     var isFavorite by remember(details.id) { mutableStateOf(details.isFavorite) }
@@ -183,7 +202,7 @@ private fun MovieDetailsContent(
     var seasons by remember(details.id) { mutableStateOf<List<Season>>(emptyList()) }
     var selectedSeasonId by remember(details.id) { mutableStateOf<UUID?>(null) }
     var episodes by remember(details.id) { mutableStateOf<List<Episode>>(emptyList()) }
-    LaunchedEffect(details.id) {
+    LaunchedEffect(details.id, refreshKey) {
         if (!isSeries) return@LaunchedEffect
         val next = runCatching { jellyfin.nextEpisode(details.id) }.getOrNull()
         nextEpisode = next
@@ -192,7 +211,7 @@ private fun MovieDetailsContent(
         selectedSeasonId = loaded.firstOrNull { next != null && it.number == next.seasonNumber }?.id
             ?: loaded.firstOrNull()?.id
     }
-    LaunchedEffect(selectedSeasonId) {
+    LaunchedEffect(selectedSeasonId, refreshKey) {
         val season = selectedSeasonId ?: return@LaunchedEffect
         episodes = runCatching { jellyfin.episodes(details.id, season) }.getOrDefault(emptyList())
     }
@@ -284,7 +303,13 @@ private fun MovieDetailsContent(
                             icon = R.drawable.ic_play,
                             text = playLabel(details, nextEpisode),
                             style = ButtonStyle.Primary,
-                            onClick = { /* TODO: start playback */ },
+                            onClick = {
+                                when (details.type) {
+                                    BaseItemKind.SERIES -> nextEpisode?.let { onPlay(it.id) }
+                                    BaseItemKind.BOX_SET -> Unit
+                                    else -> onPlay(details.id)
+                                }
+                            },
                             modifier = Modifier.focusRequester(playFocus),
                         )
                         if (details.hasTrailer) {
@@ -332,7 +357,7 @@ private fun MovieDetailsContent(
                     selectedSeasonId = selectedSeasonId,
                     onSelectSeason = { selectedSeasonId = it },
                     episodes = episodes,
-                    onPlayEpisode = { /* TODO: start playback */ },
+                    onPlayEpisode = { onPlay(it.id) },
                 )
             }
             if (similar.isNotEmpty()) {

@@ -4,9 +4,13 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import app.pelagica.androidtv.BuildConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
@@ -15,11 +19,14 @@ import org.jellyfin.sdk.api.client.extensions.authenticateWithQuickConnect
 import org.jellyfin.sdk.api.client.extensions.authenticationApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
+import org.jellyfin.sdk.api.client.extensions.mediaInfoApi
 import org.jellyfin.sdk.api.client.extensions.sessionApi
 import org.jellyfin.sdk.api.client.extensions.showApi
 import org.jellyfin.sdk.api.client.extensions.userApi
 import org.jellyfin.sdk.api.client.extensions.userDataApi
 import org.jellyfin.sdk.api.client.extensions.userViewApi
+import org.jellyfin.sdk.api.client.extensions.videoApi
+import org.jellyfin.sdk.api.client.util.AuthorizationHeaderBuilder
 import org.jellyfin.sdk.createJellyfin
 import org.jellyfin.sdk.discovery.RecommendedServerInfo
 import org.jellyfin.sdk.discovery.RecommendedServerInfoScore
@@ -32,7 +39,16 @@ import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.MediaStreamProtocol
 import org.jellyfin.sdk.model.api.MediaStreamType
+import org.jellyfin.sdk.model.api.PlayMethod
+import org.jellyfin.sdk.model.api.PlaybackInfoDto
+import org.jellyfin.sdk.model.api.PlaybackOrder
+import org.jellyfin.sdk.model.api.PlaybackProgressInfo
+import org.jellyfin.sdk.model.api.PlaybackStartInfo
+import org.jellyfin.sdk.model.api.PlaybackStopInfo
+import org.jellyfin.sdk.model.api.RepeatMode
+import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
 import java.net.HttpURLConnection
@@ -116,6 +132,17 @@ class JellyfinRepository(context: Context) {
     private var cachedConfig: PelagicaConfig? = null
 
     private val prefs = context.getSharedPreferences("jellyfin_session", Context.MODE_PRIVATE)
+
+    // Playback reports are sent one at a time, in order, and outlive the player screen.
+    private val reports = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            for (report in reports) {
+                runCatching { report() }.onFailure { Log.w(TAG, "Failed to report playback", it) }
+            }
+        }
+    }
 
     fun discoverServers(): Flow<DiscoveredServer> =
         jellyfin.discovery.discoverLocalServers()
@@ -410,6 +437,148 @@ class JellyfinRepository(context: Context) {
         )
     }
 
+    suspend fun playbackItem(id: UUID): PlaybackItem = request("item") {
+        val item = api.libraryApi.getItem(id).content
+        val episodeNumber = if (item.parentIndexNumber != null && item.indexNumber != null) {
+            "S${item.parentIndexNumber} E${item.indexNumber}"
+        } else {
+            null
+        }
+        PlaybackItem(
+            id = item.id,
+            title = item.name ?: "Untitled",
+            subtitle = if (item.type == BaseItemKind.EPISODE) {
+                listOfNotNull(item.seriesName, episodeNumber).joinToString("  ·  ").ifEmpty { null }
+            } else {
+                null
+            },
+            resumePositionMs = (item.userData?.playbackPositionTicks ?: 0) / TICKS_PER_MS,
+        )
+    }
+
+    /** Asks the server how to play [itemId] on this device: directly, remuxed or transcoded. */
+    suspend fun playbackStream(itemId: UUID): PlaybackStream {
+        val info = request("playback info") {
+            api.mediaInfoApi.getPostedPlaybackInfo(
+                itemId,
+                PlaybackInfoDto(
+                    deviceProfile = DeviceProfiles.profile,
+                    maxStreamingBitrate = DeviceProfiles.profile.maxStreamingBitrate,
+                    enableDirectPlay = true,
+                    enableDirectStream = true,
+                    enableTranscoding = true,
+                    allowVideoStreamCopy = true,
+                    allowAudioStreamCopy = true,
+                    autoOpenLiveStream = true,
+                ),
+            ).content
+        }
+        info.errorCode?.let { throw JellyfinException("The server can't play this item ($it)") }
+        val source = info.mediaSources.firstOrNull() ?: throw JellyfinException("This item has no playable media")
+        val baseUrl = api.baseUrl.orEmpty().trimEnd('/')
+
+        val url = if (source.supportsDirectPlay) {
+            api.videoApi.getVideoStreamUrl(
+                itemId,
+                container = source.container,
+                static = true,
+                mediaSourceId = source.id,
+                playSessionId = info.playSessionId,
+                tag = source.eTag,
+            )
+        } else {
+            source.transcodingUrl?.let { baseUrl + it } ?: throw JellyfinException("The server can't play this item")
+        }
+
+        return PlaybackStream(
+            itemId = itemId,
+            url = url,
+            isHls = !source.supportsDirectPlay && source.transcodingSubProtocol == MediaStreamProtocol.HLS,
+            playMethod = when {
+                source.supportsDirectPlay -> PlayMethod.DIRECT_PLAY
+                source.supportsDirectStream -> PlayMethod.DIRECT_STREAM
+                else -> PlayMethod.TRANSCODE
+            },
+            mediaSourceId = source.id,
+            playSessionId = info.playSessionId,
+            externalSubtitles = source.mediaStreams.orEmpty()
+                .filter { it.type == MediaStreamType.SUBTITLE && it.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL }
+                .mapNotNull { stream ->
+                    val path = stream.deliveryUrl ?: return@mapNotNull null
+                    ExternalSubtitle(
+                        url = if (stream.isExternalUrl == true) path else baseUrl + path,
+                        codec = stream.codec,
+                        language = stream.language,
+                        label = stream.displayTitle ?: stream.title,
+                        isDefault = stream.isDefault,
+                        isForced = stream.isForced,
+                    )
+                },
+        )
+    }
+
+    fun streamHeaders(): Map<String, String> = mapOf(
+        "Authorization" to AuthorizationHeaderBuilder.buildHeader(
+            clientName = api.clientInfo.name,
+            clientVersion = api.clientInfo.version,
+            deviceId = api.deviceInfo.id,
+            deviceName = api.deviceInfo.name,
+            accessToken = api.accessToken,
+        ),
+    )
+
+    fun reportPlaybackStart(stream: PlaybackStream, state: PlaybackState) {
+        reports.trySend {
+            api.sessionApi.reportPlaybackStart(
+                PlaybackStartInfo(
+                    canSeek = true,
+                    itemId = stream.itemId,
+                    mediaSourceId = stream.mediaSourceId,
+                    playSessionId = stream.playSessionId,
+                    isPaused = state.isPaused,
+                    isMuted = false,
+                    positionTicks = state.positionMs * TICKS_PER_MS,
+                    playMethod = stream.playMethod,
+                    repeatMode = RepeatMode.REPEAT_NONE,
+                    playbackOrder = PlaybackOrder.DEFAULT,
+                ),
+            )
+        }
+    }
+
+    fun reportPlaybackProgress(stream: PlaybackStream, state: PlaybackState) {
+        reports.trySend {
+            api.sessionApi.reportPlaybackProgress(
+                PlaybackProgressInfo(
+                    canSeek = true,
+                    itemId = stream.itemId,
+                    mediaSourceId = stream.mediaSourceId,
+                    playSessionId = stream.playSessionId,
+                    isPaused = state.isPaused,
+                    isMuted = false,
+                    positionTicks = state.positionMs * TICKS_PER_MS,
+                    playMethod = stream.playMethod,
+                    repeatMode = RepeatMode.REPEAT_NONE,
+                    playbackOrder = PlaybackOrder.DEFAULT,
+                ),
+            )
+        }
+    }
+
+    fun reportPlaybackStopped(stream: PlaybackStream, positionMs: Long) {
+        reports.trySend {
+            api.sessionApi.reportPlaybackStopped(
+                PlaybackStopInfo(
+                    itemId = stream.itemId,
+                    mediaSourceId = stream.mediaSourceId,
+                    playSessionId = stream.playSessionId,
+                    positionTicks = positionMs * TICKS_PER_MS,
+                    failed = false,
+                ),
+            )
+        }
+    }
+
     suspend fun setFavorite(id: UUID, favorite: Boolean): Boolean =
         try {
             withContext(Dispatchers.IO) {
@@ -486,6 +655,7 @@ class JellyfinRepository(context: Context) {
     private companion object {
         const val TAG = "JellyfinRepository"
         const val TICKS_PER_MINUTE = 600_000_000L
+        const val TICKS_PER_MS = 10_000L
         val BEST_SCORES = listOf(
             RecommendedServerInfoScore.GREAT,
             RecommendedServerInfoScore.GOOD,

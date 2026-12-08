@@ -55,6 +55,11 @@ dependencies {
     // Image loading for posters and library artwork
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.ui)
+    // Software decoders for audio formats TV boxes often lack (DTS, TrueHD, ...)
+    implementation(libs.jellyfin.media3.ffmpeg)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
