@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +44,7 @@ internal fun Artwork(
     aspectRatio: Float,
     focused: Boolean,
     modifier: Modifier = Modifier,
+    overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     var imageFailed by remember(imageUrl) { mutableStateOf(false) }
     val shape = RoundedCornerShape(CornerRadius)
@@ -73,6 +75,7 @@ internal fun Artwork(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        overlay()
     }
 }
 

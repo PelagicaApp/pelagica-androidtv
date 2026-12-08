@@ -59,9 +59,11 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import app.pelagica.androidtv.R
 import app.pelagica.androidtv.data.ItemPageSettings
+import app.pelagica.androidtv.data.Episode
 import app.pelagica.androidtv.data.JellyfinRepository
 import app.pelagica.androidtv.data.LibraryItem
 import app.pelagica.androidtv.data.MovieDetails
+import app.pelagica.androidtv.data.Season
 import app.pelagica.androidtv.ui.components.Artwork
 import app.pelagica.androidtv.ui.components.ButtonStyle
 import app.pelagica.androidtv.ui.components.ItemCard
@@ -149,7 +151,7 @@ internal fun MovieDetailsScreen(
             settings = current.settings,
             onToggleFavorite = { jellyfin.setFavorite(current.details.id, it) },
             onToggleWatchlist = { jellyfin.setOnWatchlist(current.details.id, it) },
-            loadSimilar = { jellyfin.similarItems(current.details.id) },
+            jellyfin = jellyfin,
             onOpenItem = onOpenItem,
         )
     }
@@ -161,7 +163,7 @@ private fun MovieDetailsContent(
     settings: ItemPageSettings,
     onToggleFavorite: suspend (Boolean) -> Boolean,
     onToggleWatchlist: suspend (Boolean) -> Boolean,
-    loadSimilar: suspend () -> List<LibraryItem>,
+    jellyfin: JellyfinRepository,
     onOpenItem: (UUID) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -176,9 +178,28 @@ private fun MovieDetailsContent(
 
     LaunchedEffect(details.id) { playFocus.requestFocus() }
 
+    val isSeries = details.type == BaseItemKind.SERIES
+    var nextEpisode by remember(details.id) { mutableStateOf<Episode?>(null) }
+    var seasons by remember(details.id) { mutableStateOf<List<Season>>(emptyList()) }
+    var selectedSeasonId by remember(details.id) { mutableStateOf<UUID?>(null) }
+    var episodes by remember(details.id) { mutableStateOf<List<Episode>>(emptyList()) }
+    LaunchedEffect(details.id) {
+        if (!isSeries) return@LaunchedEffect
+        val next = runCatching { jellyfin.nextEpisode(details.id) }.getOrNull()
+        nextEpisode = next
+        val loaded = runCatching { jellyfin.seasons(details.id) }.getOrDefault(emptyList())
+        seasons = loaded
+        selectedSeasonId = loaded.firstOrNull { next != null && it.number == next.seasonNumber }?.id
+            ?: loaded.firstOrNull()?.id
+    }
+    LaunchedEffect(selectedSeasonId) {
+        val season = selectedSeasonId ?: return@LaunchedEffect
+        episodes = runCatching { jellyfin.episodes(details.id, season) }.getOrDefault(emptyList())
+    }
+
     var similar by remember(details.id) { mutableStateOf<List<LibraryItem>>(emptyList()) }
     LaunchedEffect(details.id) {
-        if (isMovieOrSeries) similar = runCatching { loadSimilar() }.getOrDefault(emptyList())
+        if (isMovieOrSeries) similar = runCatching { jellyfin.similarItems(details.id) }.getOrDefault(emptyList())
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -210,12 +231,13 @@ private fun MovieDetailsContent(
         Column(
             Modifier
                 .fillMaxSize()
-                .fadeUnderTopBar()
+                .padding(top = TopBarInset)
+                .fadeAtTop()
                 .verticalScroll(scrollState)
                 .padding(bottom = 40.dp),
         ) {
             Row(
-                modifier = Modifier.padding(start = 42.dp, end = 48.dp, top = TopBarInset + 40.dp),
+                modifier = Modifier.padding(start = 42.dp, end = 48.dp, top = 40.dp),
             ) {
                 Box(Modifier.width(212.dp)) {
                     Artwork(
@@ -260,7 +282,7 @@ private fun MovieDetailsContent(
                     ) {
                         IconButton(
                             icon = R.drawable.ic_play,
-                            text = if (details.resumeMinutes != null) "Resume" else "Play",
+                            text = playLabel(details, nextEpisode),
                             style = ButtonStyle.Primary,
                             onClick = { /* TODO: start playback */ },
                             modifier = Modifier.focusRequester(playFocus),
@@ -304,9 +326,18 @@ private fun MovieDetailsContent(
                     }
                 }
             }
-        if (similar.isNotEmpty()) {
-            SimilarRow(items = similar, onOpenItem = onOpenItem)
-        }
+            if (isSeries && episodes.isNotEmpty()) {
+                EpisodesSection(
+                    seasons = seasons,
+                    selectedSeasonId = selectedSeasonId,
+                    onSelectSeason = { selectedSeasonId = it },
+                    episodes = episodes,
+                    onPlayEpisode = { /* TODO: start playback */ },
+                )
+            }
+            if (similar.isNotEmpty()) {
+                SimilarRow(items = similar, onOpenItem = onOpenItem)
+            }
         }
     }
 }
@@ -411,13 +442,7 @@ private fun IconButton(
 private fun SimilarRow(items: List<LibraryItem>, onOpenItem: (UUID) -> Unit) {
     val firstFocus = remember { FocusRequester() }
     Column(Modifier.padding(top = 28.dp)) {
-        Text(
-            text = "More Like This",
-            color = OnBackground,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 48.dp, bottom = 6.dp),
-        )
+        SectionTitle("More Like This")
         LazyRow(
             modifier = Modifier.focusRestorer(firstFocus),
             contentPadding = PaddingValues(horizontal = 42.dp),
@@ -436,19 +461,12 @@ private fun SimilarRow(items: List<LibraryItem>, onOpenItem: (UUID) -> Unit) {
     }
 }
 
-private fun Modifier.fadeUnderTopBar(): Modifier = this
+private fun Modifier.fadeAtTop(): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     .drawWithContent {
         drawContent()
-        val barBottom = TopBarInset.toPx()
-        val fadeEnd = barBottom + 32.dp.toPx()
         drawRect(
-            brush = Brush.verticalGradient(
-                0f to Color.Transparent,
-                barBottom / fadeEnd to Color.Transparent,
-                1f to Color.Black,
-                endY = fadeEnd,
-            ),
+            brush = Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = 32.dp.toPx()),
             blendMode = BlendMode.DstIn,
         )
     }
@@ -462,4 +480,11 @@ private suspend fun ScrollState.scrollToTopOverridingFocus() {
             previous = current
         }
     }
+}
+
+private fun playLabel(details: MovieDetails, nextEpisode: Episode?): String = when {
+    details.type == BaseItemKind.SERIES && nextEpisode != null ->
+        "Play S${nextEpisode.seasonNumber ?: 1} E${nextEpisode.episodeNumber ?: 1}"
+    details.resumeMinutes != null -> "Resume"
+    else -> "Play"
 }

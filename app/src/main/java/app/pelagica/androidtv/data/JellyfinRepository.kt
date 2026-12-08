@@ -16,6 +16,7 @@ import org.jellyfin.sdk.api.client.extensions.authenticationApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.sessionApi
+import org.jellyfin.sdk.api.client.extensions.showApi
 import org.jellyfin.sdk.api.client.extensions.userApi
 import org.jellyfin.sdk.api.client.extensions.userDataApi
 import org.jellyfin.sdk.api.client.extensions.userViewApi
@@ -29,6 +30,7 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.api.SortOrder
@@ -77,6 +79,22 @@ data class MovieDetails(
     val isFavorite: Boolean,
     val isOnWatchlist: Boolean,
     val resumeMinutes: Int?,
+)
+
+data class Season(val id: UUID, val name: String, val number: Int?)
+
+data class Episode(
+    val id: UUID,
+    val name: String,
+    val overview: String?,
+    val seasonNumber: Int?,
+    val episodeNumber: Int?,
+    val communityRating: Float?,
+    val premiereDate: LocalDate?,
+    val runtimeTicks: Long?,
+    val positionTicks: Long,
+    val played: Boolean,
+    val imageUrl: String?,
 )
 
 data class ItemPage(val items: List<LibraryItem>, val totalCount: Int)
@@ -293,6 +311,51 @@ class JellyfinRepository(context: Context) {
         }
         return result.items.map { it.toLibraryItem() }
     }
+
+    suspend fun seasons(seriesId: UUID): List<Season> = request("seasons") {
+        api.showApi.getSeasons(seriesId).content.items.map { Season(it.id, it.name ?: "Season", it.indexNumber) }
+    }
+
+    suspend fun episodes(seriesId: UUID, seasonId: UUID): List<Episode> = request("episodes") {
+        api.showApi.getEpisodes(
+            seriesId,
+            seasonId = seasonId,
+            fields = listOf(ItemFields.OVERVIEW),
+            enableUserData = true,
+        ).content.items.map { it.toEpisode() }
+    }
+
+    /** The episode to continue with: the next unwatched one, or the first episode of the series. */
+    suspend fun nextEpisode(seriesId: UUID): Episode? = request("next episode") {
+        val nextUp = api.showApi.getNextUp(seriesId = seriesId, limit = 1).content.items.firstOrNull()
+        (nextUp ?: api.showApi.getEpisodes(seriesId, limit = 1).content.items.firstOrNull())?.toEpisode()
+    }
+
+    private suspend fun <T> request(what: String, block: suspend () -> T): T =
+        try {
+            withContext(Dispatchers.IO) { block() }
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not load $what (HTTP ${e.status})")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load $what", e)
+            throw JellyfinException("Could not reach the server")
+        }
+
+    private fun BaseItemDto.toEpisode() = Episode(
+        id = id,
+        name = name ?: "Untitled",
+        overview = overview,
+        seasonNumber = parentIndexNumber,
+        episodeNumber = indexNumber,
+        communityRating = communityRating,
+        premiereDate = premiereDate?.toLocalDate(),
+        runtimeTicks = runTimeTicks,
+        positionTicks = userData?.playbackPositionTicks ?: 0,
+        played = userData?.played == true,
+        imageUrl = imageTags?.get(ImageType.PRIMARY)?.let { tag ->
+            api.imageApi.getItemImageUrl(id, ImageType.PRIMARY, maxWidth = 480, tag = tag)
+        },
+    )
 
     private fun BaseItemDto.toLibraryItem() = LibraryItem(
         id = id,
