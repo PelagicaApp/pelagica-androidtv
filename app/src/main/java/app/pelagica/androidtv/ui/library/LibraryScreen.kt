@@ -1,0 +1,163 @@
+package app.pelagica.androidtv.ui.library
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
+import app.pelagica.androidtv.data.JellyfinRepository
+import app.pelagica.androidtv.data.Library
+import app.pelagica.androidtv.data.LibraryItem
+import app.pelagica.androidtv.ui.components.ArtworkSkeleton
+import app.pelagica.androidtv.ui.components.ButtonStyle
+import app.pelagica.androidtv.ui.components.ItemCard
+import app.pelagica.androidtv.ui.components.PelagicaButton
+import app.pelagica.androidtv.ui.components.PosterRatio
+import app.pelagica.androidtv.ui.theme.ErrorRed
+import app.pelagica.androidtv.ui.theme.OnBackground
+import app.pelagica.androidtv.ui.theme.TextMuted
+import kotlinx.coroutines.flow.filter
+
+private const val PageSize = 60
+
+private const val PrefetchDistance = 24
+
+@Composable
+internal fun LibraryScreen(
+    jellyfin: JellyfinRepository,
+    library: Library,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+
+    val items = remember(library.id) { mutableStateListOf<LibraryItem>() }
+    var totalCount by remember(library.id) { mutableStateOf<Int?>(null) }
+    var error by remember(library.id) { mutableStateOf<String?>(null) }
+    var initialFocusDone by remember(library.id) { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    val firstItemFocus = remember { FocusRequester() }
+
+    LaunchedEffect(library.id) {
+        snapshotFlow {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val hasMore = totalCount.let { it == null || items.size < it }
+            if (error == null && hasMore && lastVisible >= items.size - PrefetchDistance) items.size else -1
+        }
+            .filter { it >= 0 }
+            .collect { loaded ->
+                runCatching { jellyfin.libraryItems(library, startIndex = loaded, limit = PageSize) }
+                    .onSuccess { page ->
+                        val known = items.mapTo(HashSet()) { it.id }
+                        items += page.items.filter { it.id !in known }
+                        totalCount = if (page.items.isEmpty()) items.size else page.totalCount
+                    }
+                    .onFailure { error = it.message ?: "Could not load items" }
+            }
+    }
+
+    val screenFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { screenFocus.requestFocus() }
+
+    LazyVerticalGrid(
+        state = gridState,
+        columns = GridCells.Adaptive(minSize = 140.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(screenFocus)
+            .focusable(),
+        contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 8.dp, bottom = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+            Column(Modifier.padding(start = 6.dp, bottom = 4.dp)) {
+                Text(
+                    text = library.name,
+                    color = OnBackground,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                totalCount?.let { count ->
+                    Text(
+                        text = if (count == 1) "1 item" else "$count items",
+                        color = TextMuted,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+        }
+
+        if (totalCount == 0) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    text = "This library is empty",
+                    color = TextMuted,
+                    fontSize = 16.sp,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+
+        itemsIndexed(items, key = { _, item -> item.id }, contentType = { _, _ -> "item" }) { index, item ->
+            val isFirst = index == 0
+            ItemCard(
+                item = item,
+                onClick = { /* TODO: open item details */ },
+                modifier = if (isFirst) Modifier.focusRequester(firstItemFocus) else Modifier,
+            )
+            if (isFirst && !initialFocusDone) {
+                LaunchedEffect(Unit) {
+                    firstItemFocus.requestFocus()
+                    initialFocusDone = true
+                }
+            }
+        }
+
+        val loading = error == null && totalCount.let { it == null || items.size < it }
+        if (loading) {
+            val remaining = totalCount?.minus(items.size) ?: 12
+            items(minOf(remaining, 12), contentType = { "skeleton" }) { ArtworkSkeleton(PosterRatio) }
+        }
+
+        error?.let { message ->
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    modifier = Modifier.padding(start = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(text = message, color = ErrorRed, fontSize = 16.sp)
+                    val retryFocus = remember { FocusRequester() }
+                    PelagicaButton(
+                        text = "Retry",
+                        onClick = { error = null },
+                        style = ButtonStyle.Secondary,
+                        modifier = Modifier.focusRequester(retryFocus),
+                    )
+                    if (items.isEmpty()) LaunchedEffect(message) { retryFocus.requestFocus() }
+                }
+            }
+        }
+    }
+}

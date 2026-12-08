@@ -4,14 +4,17 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import app.pelagica.androidtv.BuildConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.authenticateUserByName
 import org.jellyfin.sdk.api.client.extensions.authenticateWithQuickConnect
 import org.jellyfin.sdk.api.client.extensions.authenticationApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
+import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.sessionApi
 import org.jellyfin.sdk.api.client.extensions.userApi
 import org.jellyfin.sdk.api.client.extensions.userViewApi
@@ -21,8 +24,11 @@ import org.jellyfin.sdk.discovery.RecommendedServerInfoScore
 import org.jellyfin.sdk.discovery.RecommendedServerIssue
 import org.jellyfin.sdk.model.ClientInfo
 import org.jellyfin.sdk.model.api.AuthenticationResult
+import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
+import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.SortOrder
 import java.util.UUID
 
 data class DiscoveredServer(val name: String, val address: String)
@@ -31,7 +37,16 @@ data class Server(val address: String, val name: String)
 
 data class Session(val server: Server, val username: String)
 
-data class Library(val id: UUID, val name: String, val imageUrl: String?)
+data class Library(
+    val id: UUID,
+    val name: String,
+    val imageUrl: String?,
+    val collectionType: CollectionType?,
+)
+
+data class LibraryItem(val id: UUID, val name: String, val year: Int?, val imageUrl: String?)
+
+data class ItemPage(val items: List<LibraryItem>, val totalCount: Int)
 
 data class QuickConnectCode(val code: String, val secret: String)
 
@@ -186,7 +201,7 @@ class JellyfinRepository(context: Context) {
     /** The current user's libraries, limited to the types the app can browse. */
     suspend fun libraries(): List<Library> {
         val views = try {
-            api.userViewApi.getUserViews().content.items
+            withContext(Dispatchers.IO) { api.userViewApi.getUserViews().content.items }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not load libraries (HTTP ${e.status})")
         } catch (e: Exception) {
@@ -201,8 +216,44 @@ class JellyfinRepository(context: Context) {
                     imageUrl = view.imageTags?.get(ImageType.PRIMARY)?.let { tag ->
                         api.imageApi.getItemImageUrl(view.id, ImageType.PRIMARY, maxWidth = 960, tag = tag)
                     },
+                    collectionType = view.collectionType,
                 )
             }
+    }
+
+    /** One page of a library's top-level items (movies, series or collections), sorted by name. */
+    suspend fun libraryItems(library: Library, startIndex: Int, limit: Int): ItemPage {
+        val result = try {
+            withContext(Dispatchers.IO) {
+                api.libraryApi.getItems(
+                    parentId = library.id,
+                    includeItemTypes = LIBRARY_ITEM_TYPES[library.collectionType]?.let(::listOf).orEmpty(),
+                    recursive = true,
+                    sortBy = listOf(ItemSortBy.SORT_NAME),
+                    sortOrder = listOf(SortOrder.ASCENDING),
+                    startIndex = startIndex,
+                    limit = limit,
+                    imageTypeLimit = 1,
+                    enableImageTypes = listOf(ImageType.PRIMARY),
+                ).content
+            }
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not load items (HTTP ${e.status})")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load library items", e)
+            throw JellyfinException("Could not reach the server")
+        }
+        val items = result.items.map { item ->
+            LibraryItem(
+                id = item.id,
+                name = item.name ?: "Untitled",
+                year = item.productionYear,
+                imageUrl = item.imageTags?.get(ImageType.PRIMARY)?.let { tag ->
+                    api.imageApi.getItemImageUrl(item.id, ImageType.PRIMARY, maxWidth = 400, tag = tag)
+                },
+            )
+        }
+        return ItemPage(items, result.totalRecordCount)
     }
 
     suspend fun signOut() {
@@ -245,6 +296,13 @@ class JellyfinRepository(context: Context) {
             CollectionType.MOVIES,
             CollectionType.TVSHOWS,
             CollectionType.BOXSETS,
+        )
+
+        /** What to list at the top level of each library type. */
+        val LIBRARY_ITEM_TYPES = mapOf(
+            CollectionType.MOVIES to BaseItemKind.MOVIE,
+            CollectionType.TVSHOWS to BaseItemKind.SERIES,
+            CollectionType.BOXSETS to BaseItemKind.BOX_SET,
         )
 
         const val KEY_ADDRESS = "server_address"
