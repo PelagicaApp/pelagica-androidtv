@@ -25,6 +25,7 @@ import org.jellyfin.sdk.discovery.RecommendedServerInfoScore
 import org.jellyfin.sdk.discovery.RecommendedServerIssue
 import org.jellyfin.sdk.model.ClientInfo
 import org.jellyfin.sdk.model.api.AuthenticationResult
+import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
@@ -278,18 +279,29 @@ class JellyfinRepository(context: Context) {
             Log.w(TAG, "Failed to load library items", e)
             throw JellyfinException("Could not reach the server")
         }
-        val items = result.items.map { item ->
-            LibraryItem(
-                id = item.id,
-                name = item.name ?: "Untitled",
-                year = item.productionYear,
-                imageUrl = item.imageTags?.get(ImageType.PRIMARY)?.let { tag ->
-                    api.imageApi.getItemImageUrl(item.id, ImageType.PRIMARY, maxWidth = 400, tag = tag)
-                },
-            )
-        }
-        return ItemPage(items, result.totalRecordCount)
+        return ItemPage(result.items.map { it.toLibraryItem() }, result.totalRecordCount)
     }
+
+    suspend fun similarItems(id: UUID, limit: Int = 16): List<LibraryItem> {
+        val result = try {
+            withContext(Dispatchers.IO) { api.libraryApi.getSimilarItems(id, limit = limit).content }
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not load similar items (HTTP ${e.status})")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load similar items", e)
+            throw JellyfinException("Could not reach the server")
+        }
+        return result.items.map { it.toLibraryItem() }
+    }
+
+    private fun BaseItemDto.toLibraryItem() = LibraryItem(
+        id = id,
+        name = name ?: "Untitled",
+        year = productionYear,
+        imageUrl = imageTags?.get(ImageType.PRIMARY)?.let { tag ->
+            api.imageApi.getItemImageUrl(id, ImageType.PRIMARY, maxWidth = 400, tag = tag)
+        },
+    )
 
     suspend fun movieDetails(id: UUID): MovieDetails {
         val item = try {

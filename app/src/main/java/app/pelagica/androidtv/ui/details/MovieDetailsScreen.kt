@@ -19,6 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,10 +37,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
@@ -45,9 +60,11 @@ import androidx.tv.material3.Text
 import app.pelagica.androidtv.R
 import app.pelagica.androidtv.data.ItemPageSettings
 import app.pelagica.androidtv.data.JellyfinRepository
+import app.pelagica.androidtv.data.LibraryItem
 import app.pelagica.androidtv.data.MovieDetails
 import app.pelagica.androidtv.ui.components.Artwork
 import app.pelagica.androidtv.ui.components.ButtonStyle
+import app.pelagica.androidtv.ui.components.ItemCard
 import app.pelagica.androidtv.ui.components.PelagicaButton
 import app.pelagica.androidtv.ui.components.PosterRatio
 import app.pelagica.androidtv.ui.components.Spinner
@@ -75,6 +92,7 @@ private sealed interface DetailsState {
 internal fun MovieDetailsScreen(
     jellyfin: JellyfinRepository,
     itemId: UUID,
+    onOpenItem: (UUID) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -131,6 +149,8 @@ internal fun MovieDetailsScreen(
             settings = current.settings,
             onToggleFavorite = { jellyfin.setFavorite(current.details.id, it) },
             onToggleWatchlist = { jellyfin.setOnWatchlist(current.details.id, it) },
+            loadSimilar = { jellyfin.similarItems(current.details.id) },
+            onOpenItem = onOpenItem,
         )
     }
 }
@@ -141,6 +161,8 @@ private fun MovieDetailsContent(
     settings: ItemPageSettings,
     onToggleFavorite: suspend (Boolean) -> Boolean,
     onToggleWatchlist: suspend (Boolean) -> Boolean,
+    loadSimilar: suspend () -> List<LibraryItem>,
+    onOpenItem: (UUID) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var isFavorite by remember(details.id) { mutableStateOf(details.isFavorite) }
@@ -150,8 +172,14 @@ private fun MovieDetailsContent(
     val showFavorite = (isMovieOrSeries || details.type == BaseItemKind.BOX_SET) &&
         settings.favoriteButtonTypes?.contains(details.type.serialName) != false
     val playFocus = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
 
     LaunchedEffect(details.id) { playFocus.requestFocus() }
+
+    var similar by remember(details.id) { mutableStateOf<List<LibraryItem>>(emptyList()) }
+    LaunchedEffect(details.id) {
+        if (isMovieOrSeries) similar = runCatching { loadSimilar() }.getOrDefault(emptyList())
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (details.backdropUrl != null) {
@@ -179,91 +207,106 @@ private fun MovieDetailsContent(
                 .background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Background)),
         )
 
-        Row(
-            modifier = Modifier.padding(start = 42.dp, end = 48.dp, top = TopBarInset + 40.dp),
+        Column(
+            Modifier
+                .fillMaxSize()
+                .fadeUnderTopBar()
+                .verticalScroll(scrollState)
+                .padding(bottom = 40.dp),
         ) {
-            Box(Modifier.width(212.dp)) {
-                Artwork(
-                    imageUrl = details.posterUrl,
-                    contentDescription = details.name,
-                    aspectRatio = PosterRatio,
-                    focused = false,
-                )
+            Row(
+                modifier = Modifier.padding(start = 42.dp, end = 48.dp, top = TopBarInset + 40.dp),
+            ) {
+                Box(Modifier.width(212.dp)) {
+                    Artwork(
+                        imageUrl = details.posterUrl,
+                        contentDescription = details.name,
+                        aspectRatio = PosterRatio,
+                        focused = false,
+                    )
+                }
+                Spacer(Modifier.width(24.dp))
+                Column(Modifier.padding(top = 8.dp)) {
+                    Title(details)
+                    Spacer(Modifier.height(14.dp))
+                    MetaRow(settings.detailBadges.mapNotNull { details.badgeValue(it) })
+                    if (details.genres.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = details.genres.joinToString("  ·  "),
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    details.overview?.let { overview ->
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = overview,
+                            color = OnBackground,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 600.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        Modifier.onFocusChanged {
+                            if (it.hasFocus) scope.launch { scrollState.scrollToTopOverridingFocus() }
+                        },
+                    ) {
+                        IconButton(
+                            icon = R.drawable.ic_play,
+                            text = if (details.resumeMinutes != null) "Resume" else "Play",
+                            style = ButtonStyle.Primary,
+                            onClick = { /* TODO: start playback */ },
+                            modifier = Modifier.focusRequester(playFocus),
+                        )
+                        if (details.hasTrailer) {
+                            IconButton(
+                                icon = R.drawable.ic_film,
+                                text = "Trailer",
+                                style = ButtonStyle.Secondary,
+                                onClick = { /* TODO: play trailer */ },
+                            )
+                        }
+                        if (showWatchlist) {
+                            IconButton(
+                                icon = if (isOnWatchlist) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,
+                                text = if (isOnWatchlist) "Remove from Watchlist" else "Add to Watchlist",
+                                style = ButtonStyle.Secondary,
+                                onClick = {
+                                    val target = !isOnWatchlist
+                                    isOnWatchlist = target
+                                    scope.launch {
+                                        isOnWatchlist = runCatching { onToggleWatchlist(target) }.getOrDefault(!target)
+                                    }
+                                },
+                            )
+                        }
+                        if (showFavorite) {
+                            IconButton(
+                                icon = if (isFavorite) R.drawable.ic_heart_filled else R.drawable.ic_heart,
+                                text = if (isFavorite) "Favorite" else "Add to Favorites",
+                                style = ButtonStyle.Secondary,
+                                onClick = {
+                                    val target = !isFavorite
+                                    isFavorite = target
+                                    scope.launch {
+                                        isFavorite = runCatching { onToggleFavorite(target) }.getOrDefault(!target)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.width(24.dp))
-            Column(Modifier.padding(top = 8.dp)) {
-                Title(details)
-                Spacer(Modifier.height(14.dp))
-                MetaRow(settings.detailBadges.mapNotNull { details.badgeValue(it) })
-                if (details.genres.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = details.genres.joinToString("  ·  "),
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                details.overview?.let { overview ->
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = overview,
-                        color = OnBackground,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 600.dp),
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                Row {
-                    IconButton(
-                        icon = R.drawable.ic_play,
-                        text = if (details.resumeMinutes != null) "Resume" else "Play",
-                        style = ButtonStyle.Primary,
-                        onClick = { /* TODO: start playback */ },
-                        modifier = Modifier.focusRequester(playFocus),
-                    )
-                    if (details.hasTrailer) {
-                        IconButton(
-                            icon = R.drawable.ic_film,
-                            text = "Trailer",
-                            style = ButtonStyle.Secondary,
-                            onClick = { /* TODO: play trailer */ },
-                        )
-                    }
-                    if (showWatchlist) {
-                        IconButton(
-                            icon = if (isOnWatchlist) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,
-                            text = if (isOnWatchlist) "Remove from Watchlist" else "Add to Watchlist",
-                            style = ButtonStyle.Secondary,
-                            onClick = {
-                                val target = !isOnWatchlist
-                                isOnWatchlist = target
-                                scope.launch {
-                                    isOnWatchlist = runCatching { onToggleWatchlist(target) }.getOrDefault(!target)
-                                }
-                            },
-                        )
-                    }
-                    if (showFavorite) {
-                        IconButton(
-                            icon = if (isFavorite) R.drawable.ic_heart_filled else R.drawable.ic_heart,
-                            text = if (isFavorite) "Favorite" else "Add to Favorites",
-                            style = ButtonStyle.Secondary,
-                            onClick = {
-                                val target = !isFavorite
-                                isFavorite = target
-                                scope.launch {
-                                    isFavorite = runCatching { onToggleFavorite(target) }.getOrDefault(!target)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
+        if (similar.isNotEmpty()) {
+            SimilarRow(items = similar, onOpenItem = onOpenItem)
+        }
         }
     }
 }
@@ -359,6 +402,64 @@ private fun IconButton(
                 modifier = Modifier.size(14.dp),
             )
             Text(text = text, color = contentColor, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun SimilarRow(items: List<LibraryItem>, onOpenItem: (UUID) -> Unit) {
+    val firstFocus = remember { FocusRequester() }
+    Column(Modifier.padding(top = 28.dp)) {
+        Text(
+            text = "More Like This",
+            color = OnBackground,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 48.dp, bottom = 6.dp),
+        )
+        LazyRow(
+            modifier = Modifier.focusRestorer(firstFocus),
+            contentPadding = PaddingValues(horizontal = 42.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                ItemCard(
+                    item = item,
+                    onClick = { onOpenItem(item.id) },
+                    modifier = Modifier
+                        .width(132.dp)
+                        .then(if (index == 0) Modifier.focusRequester(firstFocus) else Modifier),
+                )
+            }
+        }
+    }
+}
+
+private fun Modifier.fadeUnderTopBar(): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val barBottom = TopBarInset.toPx()
+        val fadeEnd = barBottom + 32.dp.toPx()
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                barBottom / fadeEnd to Color.Transparent,
+                1f to Color.Black,
+                endY = fadeEnd,
+            ),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+
+// Focus brings only the focused button into view; scroll at a higher priority so the whole hero shows.
+private suspend fun ScrollState.scrollToTopOverridingFocus() {
+    scroll(MutatePriority.PreventUserInput) {
+        var previous = value.toFloat()
+        animate(previous, 0f) { current, _ ->
+            scrollBy(current - previous)
+            previous = current
         }
     }
 }

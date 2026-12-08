@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +57,7 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
     var attempt by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LibrariesState>(LibrariesState.Loading) }
     var browsing by remember { mutableStateOf<LibraryBrowseState?>(null) }
-    var openItem by remember { mutableStateOf<UUID?>(null) }
+    val openItems = remember { mutableStateListOf<UUID>() }
     var returnToItem by remember { mutableStateOf<UUID?>(null) }
     var returnTo by remember { mutableStateOf<UUID?>(null) }
     val gridState = rememberLazyGridState()
@@ -69,21 +71,24 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
     }
 
     val browse = browsing
-    val item = openItem
+    val item = openItems.lastOrNull()
     if (item != null) {
-        MovieDetailsScreen(
-            jellyfin = jellyfin,
-            itemId = item,
-            onBack = {
-                returnToItem = item
-                openItem = null
-            },
-        )
+        key(openItems.size) {
+            MovieDetailsScreen(
+                jellyfin = jellyfin,
+                itemId = item,
+                onOpenItem = { openItems += it },
+                onBack = {
+                    openItems.removeAt(openItems.lastIndex)
+                    if (openItems.isEmpty()) returnToItem = item
+                },
+            )
+        }
     } else if (browse != null) {
         LibraryScreen(
             jellyfin = jellyfin,
             state = browse,
-            onOpenItem = { openItem = it.id },
+            onOpenItem = { openItems += it.id },
             onBack = {
                 returnTo = browse.library.id
                 browsing = null
