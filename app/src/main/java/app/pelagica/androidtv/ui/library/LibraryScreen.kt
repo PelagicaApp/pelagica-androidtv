@@ -20,9 +20,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +47,7 @@ private const val PageSize = 60
 
 private const val PrefetchDistance = 24
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun LibraryScreen(
     jellyfin: JellyfinRepository,
@@ -85,14 +89,20 @@ internal fun LibraryScreen(
         columns = GridCells.Adaptive(minSize = 140.dp),
         modifier = Modifier
             .fillMaxSize()
-            .focusRequester(screenFocus)
-            .focusable(),
+            .focusRestorer(firstItemFocus),
         contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 8.dp, bottom = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
-            Column(Modifier.padding(start = 6.dp, bottom = 4.dp)) {
+            // Holds focus while the first page loads, so it doesn't fall back to the top bar.
+            Column(
+                Modifier
+                    .focusRequester(screenFocus)
+                    .focusProperties { canFocus = items.isEmpty() && error == null }
+                    .focusable()
+                    .padding(start = 6.dp, bottom = 4.dp),
+            ) {
                 Text(
                     text = library.name,
                     color = OnBackground,
