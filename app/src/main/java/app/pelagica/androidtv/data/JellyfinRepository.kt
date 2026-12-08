@@ -17,6 +17,7 @@ import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.sessionApi
 import org.jellyfin.sdk.api.client.extensions.userApi
+import org.jellyfin.sdk.api.client.extensions.userDataApi
 import org.jellyfin.sdk.api.client.extensions.userViewApi
 import org.jellyfin.sdk.createJellyfin
 import org.jellyfin.sdk.discovery.RecommendedServerInfo
@@ -28,7 +29,12 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.api.SortOrder
+import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.LocalDate
 import java.util.UUID
 
 data class DiscoveredServer(val name: String, val address: String)
@@ -46,6 +52,32 @@ data class Library(
 
 data class LibraryItem(val id: UUID, val name: String, val year: Int?, val imageUrl: String?)
 
+data class MovieDetails(
+    val id: UUID,
+    val type: BaseItemKind,
+    val name: String,
+    val premiereDate: LocalDate?,
+    val communityRating: Float?,
+    val criticRating: Float?,
+    val runtimeTicks: Long?,
+    val officialRating: String?,
+    val seasonCount: Int?,
+    val episodeCount: Int?,
+    val seasonNumber: Int?,
+    val episodeNumber: Int?,
+    /** Height of the tallest video stream; null when the server sent no stream info. */
+    val videoHeight: Int?,
+    val genres: List<String>,
+    val overview: String?,
+    val posterUrl: String?,
+    val backdropUrl: String?,
+    val logoUrl: String?,
+    val hasTrailer: Boolean,
+    val isFavorite: Boolean,
+    val isOnWatchlist: Boolean,
+    val resumeMinutes: Int?,
+)
+
 data class ItemPage(val items: List<LibraryItem>, val totalCount: Int)
 
 data class QuickConnectCode(val code: String, val secret: String)
@@ -61,6 +93,8 @@ class JellyfinRepository(context: Context) {
 
     /** Shared API client, pointed at the current server and authenticated after sign-in. */
     val api: ApiClient = jellyfin.createApi()
+
+    private var cachedConfig: PelagicaConfig? = null
 
     private val prefs = context.getSharedPreferences("jellyfin_session", Context.MODE_PRIVATE)
 
@@ -94,6 +128,7 @@ class JellyfinRepository(context: Context) {
             name = best.systemInfo.getOrNull()?.serverName ?: best.address,
         )
         api.update(baseUrl = server.address, accessToken = null)
+        cachedConfig = null
         prefs.edit {
             putString(KEY_ADDRESS, server.address)
             putString(KEY_SERVER_NAME, server.name)
@@ -256,6 +291,95 @@ class JellyfinRepository(context: Context) {
         return ItemPage(items, result.totalRecordCount)
     }
 
+    suspend fun movieDetails(id: UUID): MovieDetails {
+        val item = try {
+            withContext(Dispatchers.IO) { api.libraryApi.getItem(id).content }
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not load details (HTTP ${e.status})")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load item details", e)
+            throw JellyfinException("Could not reach the server")
+        }
+        fun image(type: ImageType, maxWidth: Int) = item.imageTags?.get(type)?.let { tag ->
+            api.imageApi.getItemImageUrl(item.id, type, maxWidth = maxWidth, tag = tag)
+        }
+        return MovieDetails(
+            id = item.id,
+            name = item.name ?: "Untitled",
+            type = item.type,
+            premiereDate = item.premiereDate?.toLocalDate(),
+            communityRating = item.communityRating,
+            criticRating = item.criticRating,
+            runtimeTicks = item.runTimeTicks,
+            officialRating = item.officialRating,
+            seasonCount = item.childCount,
+            episodeCount = item.recursiveItemCount,
+            seasonNumber = item.parentIndexNumber,
+            episodeNumber = item.indexNumber,
+            videoHeight = item.mediaStreams?.let { streams ->
+                streams.filter { it.type == MediaStreamType.VIDEO }.maxOfOrNull { it.height ?: 0 } ?: 0
+            },
+            genres = item.genres.orEmpty(),
+            overview = item.overview,
+            posterUrl = image(ImageType.PRIMARY, maxWidth = 600),
+            backdropUrl = item.backdropImageTags?.firstOrNull()?.let { tag ->
+                api.imageApi.getItemImageUrl(item.id, ImageType.BACKDROP, imageIndex = 0, maxWidth = 1920, tag = tag)
+            },
+            logoUrl = image(ImageType.LOGO, maxWidth = 800),
+            hasTrailer = (item.localTrailerCount ?: 0) > 0 || !item.remoteTrailers.isNullOrEmpty(),
+            isFavorite = item.userData?.isFavorite == true,
+            isOnWatchlist = item.userData?.likes == true,
+            resumeMinutes = item.userData?.playbackPositionTicks
+                ?.takeIf { it > 0 }
+                ?.let { (it / TICKS_PER_MINUTE).toInt() },
+        )
+    }
+
+    suspend fun setFavorite(id: UUID, favorite: Boolean): Boolean =
+        try {
+            withContext(Dispatchers.IO) {
+                if (favorite) api.userDataApi.markFavoriteItem(id).content.isFavorite
+                else api.userDataApi.unmarkFavoriteItem(id).content.isFavorite
+            }
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not update favorites (HTTP ${e.status})")
+        } catch (e: Exception) {
+            throw JellyfinException("Could not reach the server")
+        }
+
+    // The KefinTweaks watchlist, which Pelagica uses, stores membership in the "likes" flag.
+    suspend fun setOnWatchlist(id: UUID, onWatchlist: Boolean): Boolean =
+        try {
+            withContext(Dispatchers.IO) {
+                api.userDataApi.updateItemUserData(id, data = UpdateUserItemDataDto(likes = onWatchlist)).content.likes == true
+            }
+        } catch (e: InvalidStatusException) {
+            throw JellyfinException("Could not update watchlist (HTTP ${e.status})")
+        } catch (e: Exception) {
+            throw JellyfinException("Could not reach the server")
+        }
+
+    /** The server's Pelagica plugin settings, cached per server. Falls back to defaults if unavailable. */
+    suspend fun pelagicaConfig(): PelagicaConfig {
+        cachedConfig?.let { return it }
+        val server = savedServer() ?: return PelagicaConfig.Fallback
+        val config = withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = URL("${server.address.trimEnd('/')}/Pelagica/Config").openConnection() as HttpURLConnection
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                try {
+                    if (connection.responseCode != 200) null
+                    else PelagicaConfig.parse(connection.inputStream.bufferedReader().use { it.readText() })
+                } finally {
+                    connection.disconnect()
+                }
+            }.onFailure { Log.w(TAG, "Failed to load Pelagica config", it) }.getOrNull()
+        } ?: return PelagicaConfig.Fallback
+        cachedConfig = config
+        return config
+    }
+
     suspend fun signOut() {
         runCatching { api.sessionApi.reportSessionEnded() }
         clearToken()
@@ -286,6 +410,7 @@ class JellyfinRepository(context: Context) {
 
     private companion object {
         const val TAG = "JellyfinRepository"
+        const val TICKS_PER_MINUTE = 600_000_000L
         val BEST_SCORES = listOf(
             RecommendedServerInfoScore.GREAT,
             RecommendedServerInfoScore.GOOD,

@@ -36,7 +36,9 @@ import app.pelagica.androidtv.ui.components.Artwork
 import app.pelagica.androidtv.ui.components.ArtworkSkeleton
 import app.pelagica.androidtv.ui.components.ButtonStyle
 import app.pelagica.androidtv.ui.components.LandscapeRatio
+import app.pelagica.androidtv.ui.details.MovieDetailsScreen
 import app.pelagica.androidtv.ui.components.PelagicaButton
+import app.pelagica.androidtv.ui.main.TopBarInset
 import app.pelagica.androidtv.ui.theme.ErrorRed
 import app.pelagica.androidtv.ui.theme.OnBackground
 import app.pelagica.androidtv.ui.theme.TextMuted
@@ -52,7 +54,9 @@ private sealed interface LibrariesState {
 internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
     var attempt by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LibrariesState>(LibrariesState.Loading) }
-    var openLibrary by remember { mutableStateOf<Library?>(null) }
+    var browsing by remember { mutableStateOf<LibraryBrowseState?>(null) }
+    var openItem by remember { mutableStateOf<UUID?>(null) }
+    var returnToItem by remember { mutableStateOf<UUID?>(null) }
     var returnTo by remember { mutableStateOf<UUID?>(null) }
     val gridState = rememberLazyGridState()
 
@@ -64,21 +68,36 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
         )
     }
 
-    val opened = openLibrary
-    if (opened != null) {
+    val browse = browsing
+    val item = openItem
+    if (item != null) {
+        MovieDetailsScreen(
+            jellyfin = jellyfin,
+            itemId = item,
+            onBack = {
+                returnToItem = item
+                openItem = null
+            },
+        )
+    } else if (browse != null) {
         LibraryScreen(
             jellyfin = jellyfin,
-            library = opened,
+            state = browse,
+            onOpenItem = { openItem = it.id },
             onBack = {
-                returnTo = opened.id
-                openLibrary = null
+                returnTo = browse.library.id
+                browsing = null
             },
+            focusItemId = returnToItem,
+            onItemFocused = { returnToItem = null },
         )
     } else {
         LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Adaptive(minSize = 200.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = TopBarInset),
             contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 8.dp, bottom = 48.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -109,7 +128,7 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
                         val focusRequester = remember { FocusRequester() }
                         LibraryCard(
                             library = library,
-                            onClick = { openLibrary = library },
+                            onClick = { browsing = LibraryBrowseState(library) },
                             modifier = Modifier.focusRequester(focusRequester),
                         )
                         if (returnTo == library.id) {

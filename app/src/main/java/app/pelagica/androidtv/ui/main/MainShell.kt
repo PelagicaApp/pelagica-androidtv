@@ -4,9 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,19 +52,11 @@ fun MainShell(
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        TopBar(
-            selected = tab,
-            onSelect = { tab = it },
-            tabFocusRequesters = tabFocusRequesters,
-            onFocusChanged = { topBarFocused = it },
-        )
+    Box(Modifier.fillMaxSize()) {
         Crossfade(
             targetState = tab,
             label = "mainTab",
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
+            modifier = Modifier.fillMaxSize(),
         ) { current ->
             Box(Modifier.fillMaxSize()) {
                 when (current) {
@@ -77,5 +67,11 @@ fun MainShell(
                 }
             }
         }
+        TopBar(
+            selected = tab,
+            onSelect = { tab = it },
+            tabFocusRequesters = tabFocusRequesters,
+            onFocusChanged = { topBarFocused = it },
+        )
     }
 }

@@ -49,6 +49,12 @@ import app.pelagica.androidtv.ui.theme.TextMuted
  * Entering the bar from below restores focus to the last focused item, falling back to
  * the selected tab.
  */
+private val BarPadding = 20.dp
+private val BarHeight = 38.dp
+
+/** Space the bar covers at the top of the screen; content drawn behind it should start below this. */
+val TopBarInset = BarPadding * 2 + BarHeight
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TopBar(
@@ -62,27 +68,27 @@ internal fun TopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Background.copy(alpha = 0.7f), Color.Transparent)))
-            .padding(vertical = 16.dp),
+            .padding(vertical = BarPadding),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .height(56.dp)
+                .height(BarHeight)
                 .clip(CircleShape)
                 .background(NavBarBackground)
                 .border(1.dp, InputBorder, CircleShape)
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 5.dp)
                 .onFocusChanged { onFocusChanged(it.hasFocus) }
                 .focusRestorer(tabFocusRequesters.getValue(selected)),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Image(
                 painter = painterResource(R.drawable.pelagica_logo),
                 contentDescription = "Pelagica",
                 modifier = Modifier
-                    .padding(start = 8.dp, end = 8.dp)
-                    .size(28.dp),
+                    .padding(start = 6.dp, end = 6.dp)
+                    .size(20.dp),
             )
             MainTab.entries.forEach { tab ->
                 NavItem(
@@ -124,7 +130,7 @@ private fun NavItem(
 
     Row(
         modifier = modifier
-            .height(40.dp)
+            .height(28.dp)
             .clip(CircleShape)
             .background(container)
             .clickable(
@@ -132,16 +138,16 @@ private fun NavItem(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Image(
             painter = painterResource(tab.icon),
             contentDescription = null,
             colorFilter = ColorFilter.tint(content),
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(14.dp),
         )
-        Text(text = tab.label, color = content, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Text(text = tab.label, color = content, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }

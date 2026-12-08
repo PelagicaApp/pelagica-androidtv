@@ -11,7 +11,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,30 +38,43 @@ import app.pelagica.androidtv.ui.components.ButtonStyle
 import app.pelagica.androidtv.ui.components.ItemCard
 import app.pelagica.androidtv.ui.components.PelagicaButton
 import app.pelagica.androidtv.ui.components.PosterRatio
+import app.pelagica.androidtv.ui.main.TopBarInset
 import app.pelagica.androidtv.ui.theme.ErrorRed
 import app.pelagica.androidtv.ui.theme.OnBackground
 import app.pelagica.androidtv.ui.theme.TextMuted
 import kotlinx.coroutines.flow.filter
+import java.util.UUID
 
 private const val PageSize = 60
 
 private const val PrefetchDistance = 24
 
+internal class LibraryBrowseState(val library: Library) {
+    val items = mutableStateListOf<LibraryItem>()
+    var totalCount by mutableStateOf<Int?>(null)
+    var error by mutableStateOf<String?>(null)
+    var initialFocusDone = false
+    val gridState = LazyGridState()
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun LibraryScreen(
     jellyfin: JellyfinRepository,
-    library: Library,
+    state: LibraryBrowseState,
+    onOpenItem: (LibraryItem) -> Unit,
     onBack: () -> Unit,
+    focusItemId: UUID? = null,
+    onItemFocused: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
-    val items = remember(library.id) { mutableStateListOf<LibraryItem>() }
-    var totalCount by remember(library.id) { mutableStateOf<Int?>(null) }
-    var error by remember(library.id) { mutableStateOf<String?>(null) }
-    var initialFocusDone by remember(library.id) { mutableStateOf(false) }
-    val gridState = rememberLazyGridState()
-    val firstItemFocus = remember { FocusRequester() }
+    val library = state.library
+    val items = state.items
+    var totalCount by state::totalCount
+    var error by state::error
+    val gridState = state.gridState
+    val targetFocus = remember { FocusRequester() }
 
     LaunchedEffect(library.id) {
         snapshotFlow {
@@ -89,7 +102,8 @@ internal fun LibraryScreen(
         columns = GridCells.Adaptive(minSize = 140.dp),
         modifier = Modifier
             .fillMaxSize()
-            .focusRestorer(firstItemFocus),
+            .padding(top = TopBarInset)
+            .focusRestorer(targetFocus),
         contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 8.dp, bottom = 48.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -132,15 +146,23 @@ internal fun LibraryScreen(
 
         itemsIndexed(items, key = { _, item -> item.id }, contentType = { _, _ -> "item" }) { index, item ->
             val isFirst = index == 0
+            // The grid's focus restorer sends entering focus to this item, so it must be the one we want focused.
+            val isTarget = if (focusItemId != null) item.id == focusItemId else isFirst
             ItemCard(
                 item = item,
-                onClick = { /* TODO: open item details */ },
-                modifier = if (isFirst) Modifier.focusRequester(firstItemFocus) else Modifier,
+                onClick = { onOpenItem(item) },
+                modifier = if (isTarget) Modifier.focusRequester(targetFocus) else Modifier,
             )
-            if (isFirst && !initialFocusDone) {
+            if (isFirst && !state.initialFocusDone) {
                 LaunchedEffect(Unit) {
-                    firstItemFocus.requestFocus()
-                    initialFocusDone = true
+                    targetFocus.requestFocus()
+                    state.initialFocusDone = true
+                }
+            }
+            if (item.id == focusItemId) {
+                LaunchedEffect(Unit) {
+                    targetFocus.requestFocus()
+                    onItemFocused()
                 }
             }
         }
