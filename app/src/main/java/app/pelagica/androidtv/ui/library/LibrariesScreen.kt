@@ -173,7 +173,7 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
 }
 
 @Composable
-private fun LibraryCard(library: Library, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LibraryCard(library: Library, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
 

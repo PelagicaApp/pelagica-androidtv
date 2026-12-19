@@ -53,6 +53,10 @@ import app.pelagica.androidtv.data.ProgressRowKind
 import app.pelagica.androidtv.ui.components.Spinner
 import app.pelagica.androidtv.ui.details.MovieDetailsScreen
 import app.pelagica.androidtv.ui.details.fadeAtTop
+import app.pelagica.androidtv.data.Library
+import app.pelagica.androidtv.ui.library.LibraryBrowseState
+import app.pelagica.androidtv.ui.library.LibraryCard
+import app.pelagica.androidtv.ui.library.LibraryScreen
 import app.pelagica.androidtv.ui.library.UuidListSaver
 import app.pelagica.androidtv.ui.main.TopBarInset
 import app.pelagica.androidtv.ui.player.PlayerActivity
@@ -64,7 +68,14 @@ import java.util.UUID
 private const val DefaultRowLimit = 20
 private const val DefaultMediaBarLimit = 10
 
-private data class RowSlot(val section: HomeSection, val items: List<HomeItem>?)
+private data class RowSlot(
+    val section: HomeSection,
+    val items: List<HomeItem>? = null,
+    val libraries: List<Library>? = null,
+) {
+    val loaded: Boolean get() = if (section is HomeSection.Libraries) libraries != null else items != null
+    val isEmpty: Boolean get() = (if (section is HomeSection.Libraries) libraries else items)?.isEmpty() == true
+}
 
 private data class FocusTarget(val row: Int, val itemId: UUID)
 
@@ -86,10 +97,15 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
     var lastOpened by remember { mutableStateOf<FocusTarget?>(null) }
     var returnFocus by remember { mutableStateOf<FocusTarget?>(null) }
 
+    var browsing by remember { mutableStateOf<LibraryBrowseState?>(null) }
+    var browsedLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var returnToLibraryItem by remember { mutableStateOf<UUID?>(null) }
+
     suspend fun load(section: HomeSection): List<HomeItem> = runCatching {
         when (section) {
             is HomeSection.MediaBar -> jellyfin.homeItems(section.items, DefaultMediaBarLimit)
             is HomeSection.Items -> jellyfin.homeItems(section.items, DefaultRowLimit)
+            is HomeSection.Libraries -> emptyList()
             is HomeSection.Progress -> {
                 val limit = section.limit ?: DefaultRowLimit
                 when (section.kind) {
@@ -119,12 +135,22 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
         val bar = sections.filterIsInstance<HomeSection.MediaBar>().firstOrNull()
         mediaBar = bar
         rows.clear()
-        rows += sections.filter { it !is HomeSection.MediaBar }.map { RowSlot(it, null) }
+        rows += sections.filter { it !is HomeSection.MediaBar }.map { RowSlot(it) }
         configLoaded = true
         coroutineScope {
             if (bar != null) launch { mediaBarItems = load(bar) }
             rows.toList().forEachIndexed { index, slot ->
-                launch { rows[index] = slot.copy(items = load(slot.section)) }
+                launch {
+                    rows[index] = if (slot.section is HomeSection.Libraries) {
+                        val libraries = runCatching { jellyfin.libraries() }.getOrDefault(emptyList())
+                        if (browsing == null) {
+                            browsing = libraries.firstOrNull { it.id.toString() == browsedLibraryId }?.let(::LibraryBrowseState)
+                        }
+                        slot.copy(libraries = libraries)
+                    } else {
+                        slot.copy(items = load(slot.section))
+                    }
+                }
             }
         }
     }
@@ -145,12 +171,28 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
                 onBack = {
                     openItems.removeAt(openItems.lastIndex)
                     if (openItems.isEmpty()) {
-                        returnFocus = lastOpened
+                        if (browsing != null) returnToLibraryItem = openItem else returnFocus = lastOpened
                         refreshProgressRows()
                     }
                 },
             )
         }
+        return
+    }
+
+    browsing?.let { browse ->
+        LibraryScreen(
+            jellyfin = jellyfin,
+            state = browse,
+            onOpenItem = { openItems += it.id },
+            onBack = {
+                returnFocus = lastOpened
+                browsing = null
+                browsedLibraryId = null
+            },
+            focusItemId = returnToLibraryItem,
+            onItemFocused = { returnToLibraryItem = null },
+        )
         return
     }
 
@@ -171,10 +213,10 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
     }
     val bar = mediaBar
     val barItems = mediaBarItems
-    val visibleRows = rows.withIndex().filter { it.value.items?.isEmpty() != true }
+    val visibleRows = rows.withIndex().filter { !it.value.isEmpty }
 
     val holdFocus = remember { FocusRequester() }
-    val nothingFocusable = (bar == null || barItems.isNullOrEmpty()) && visibleRows.none { it.value.items != null }
+    val nothingFocusable = (bar == null || barItems.isNullOrEmpty()) && visibleRows.none { it.value.loaded }
 
     var barHeightPx by remember { mutableIntStateOf(0) }
     val barScrolledOff by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
@@ -246,29 +288,57 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
 
             itemsIndexed(visibleRows, key = { _, row -> row.index }) { _, (index, slot) ->
                 CompositionLocalProvider(LocalBringIntoViewSpec provides defaultSpec) {
-                    HomeRow(
-                        section = slot.section,
-                        items = slot.items,
-                        rowState = rowStates.getOrPut(index) { LazyListState() },
-                        onClick = { item ->
-                            if (slot.section is HomeSection.Progress) {
-                                play(item.id)
-                            } else {
-                                lastOpened = FocusTarget(index, item.id)
-                                openItems += item.id
+                    val rowState = rowStates.getOrPut(index) { LazyListState() }
+                    val focusItemId = returnFocus?.takeIf { it.row == index }?.itemId
+                    val onItemFocused = { returnFocus = null }
+                    fun open(id: UUID) {
+                        lastOpened = FocusTarget(index, id)
+                        openItems += id
+                    }
+                    when (val section = slot.section) {
+                        is HomeSection.Libraries -> HomeRow(
+                            section = section,
+                            items = slot.libraries,
+                            key = { it.id },
+                            rowState = rowState,
+                            focusItemId = focusItemId,
+                            onItemFocused = onItemFocused,
+                            scrollToStart = false,
+                            onScrolledToStart = {},
+                        ) { library, modifier ->
+                            LibraryCard(
+                                library = library,
+                                onClick = {
+                                    lastOpened = FocusTarget(index, library.id)
+                                    browsing = LibraryBrowseState(library)
+                                    browsedLibraryId = library.id.toString()
+                                },
+                                modifier = modifier,
+                            )
+                        }
+                        else -> HomeRow(
+                            section = section,
+                            items = slot.items,
+                            key = { it.id },
+                            rowState = rowState,
+                            focusItemId = focusItemId,
+                            onItemFocused = onItemFocused,
+                            scrollToStart = index in scrollToStart,
+                            onScrolledToStart = { scrollToStart -= index },
+                        ) { item, modifier ->
+                            when (section) {
+                                is HomeSection.Progress -> ProgressCard(section, item, { play(item.id) }, modifier)
+                                is HomeSection.Items -> ItemsCard(section, item, { open(item.id) }, modifier)
+                                else -> Unit
                             }
-                        },
-                        focusItemId = returnFocus?.takeIf { it.row == index }?.itemId,
-                        onItemFocused = { returnFocus = null },
-                        scrollToStart = index in scrollToStart,
-                        onScrolledToStart = { scrollToStart -= index },
-                    )
+                        }
+                    }
                 }
             }
 
             if (nothingFocusable) {
                 item(key = "placeholder") {
-                    val allLoaded = barItems != null && rows.all { it.items != null }
+                    val allLoaded = (bar == null || barItems != null) && rows.all { it.loaded }
                     Box(
                         Modifier
                             .fillMaxWidth()

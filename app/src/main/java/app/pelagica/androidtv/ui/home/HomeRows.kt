@@ -43,18 +43,20 @@ internal val LandscapeCardWidth = 220.dp
 internal val RowTitleHeight = 32.dp
 
 internal val HomeSection.isLandscape: Boolean
-    get() = this is HomeSection.Progress || (this is HomeSection.Items && useThumbImage)
+    get() = this is HomeSection.Progress || this is HomeSection.Libraries || (this is HomeSection.Items && useThumbImage)
 
+/** A titled, horizontally scrolling row; [items] is null while loading. */
 @Composable
-internal fun HomeRow(
+internal fun <T> HomeRow(
     section: HomeSection,
-    items: List<HomeItem>?,
+    items: List<T>?,
+    key: (T) -> UUID,
     rowState: LazyListState,
-    onClick: (HomeItem) -> Unit,
     focusItemId: UUID?,
     onItemFocused: () -> Unit,
     scrollToStart: Boolean,
     onScrolledToStart: () -> Unit,
+    card: @Composable (item: T, modifier: Modifier) -> Unit,
 ) {
     val title = section.rowTitle
     val landscape = section.isLandscape
@@ -98,23 +100,15 @@ internal fun HomeRow(
             contentPadding = PaddingValues(horizontal = 42.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(items, key = { it.id }) { item ->
-                val modifier = Modifier
-                    .width(cardWidth)
-                    .then(if (item.id == focusItemId) Modifier.focusRequester(returnFocus) else Modifier)
-                when (section) {
-                    is HomeSection.Progress -> ProgressCard(section, item, onClick = { onClick(item) }, modifier)
-                    is HomeSection.Items -> MediaCard(
-                        title = item.name,
-                        subtitle = item.detailFieldsText(section.detailFields),
-                        imageUrl = if (section.useThumbImage) item.landscapeUrl else item.posterUrl,
-                        aspectRatio = if (section.useThumbImage) LandscapeRatio else PosterRatio,
-                        onClick = { onClick(item) },
-                        modifier = modifier,
-                    )
-                    is HomeSection.MediaBar -> Unit
-                }
-                if (item.id == focusItemId) {
+            items(items, key = key) { item ->
+                val isReturnTarget = key(item) == focusItemId
+                card(
+                    item,
+                    Modifier
+                        .width(cardWidth)
+                        .then(if (isReturnTarget) Modifier.focusRequester(returnFocus) else Modifier),
+                )
+                if (isReturnTarget) {
                     LaunchedEffect(Unit) {
                         returnFocus.requestFocus()
                         onItemFocused()
@@ -126,7 +120,19 @@ internal fun HomeRow(
 }
 
 @Composable
-private fun ProgressCard(section: HomeSection.Progress, item: HomeItem, onClick: () -> Unit, modifier: Modifier) {
+internal fun ItemsCard(section: HomeSection.Items, item: HomeItem, onClick: () -> Unit, modifier: Modifier) {
+    MediaCard(
+        title = item.name,
+        subtitle = item.detailFieldsText(section.detailFields),
+        imageUrl = if (section.useThumbImage) item.landscapeUrl else item.posterUrl,
+        aspectRatio = if (section.useThumbImage) LandscapeRatio else PosterRatio,
+        onClick = onClick,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun ProgressCard(section: HomeSection.Progress, item: HomeItem, onClick: () -> Unit, modifier: Modifier) {
     val imageUrl = (if (section.useSeriesImage) item.seriesLandscapeUrl else null) ?: item.landscapeUrl
     MediaCard(
         title = item.titleLineText(section.titleLine),
@@ -167,5 +173,6 @@ private val HomeSection.rowTitle: String?
             ProgressRowKind.Resume -> "Resume"
         }
         is HomeSection.Items -> title
+        is HomeSection.Libraries -> title ?: "Libraries"
         is HomeSection.MediaBar -> null
     }

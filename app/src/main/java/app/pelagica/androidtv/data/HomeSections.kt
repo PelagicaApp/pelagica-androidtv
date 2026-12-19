@@ -72,6 +72,8 @@ sealed interface HomeSection {
         val useThumbImage: Boolean = false,
     ) : HomeSection
 
+    data class Libraries(val title: String?) : HomeSection
+
     companion object {
         val Defaults: List<HomeSection> = listOf(
             MediaBar(
@@ -112,6 +114,7 @@ sealed interface HomeSection {
                     detailFields = json.optJSONArray("detailFields")?.enums(DetailField.entries) { it.key }.orEmpty(),
                     useThumbImage = json.optBoolean("useThumbImage", false),
                 )
+                "libraries" -> return Libraries(title)
                 "continueWatching" -> ProgressRowKind.ContinueWatching
                 "nextUp" -> ProgressRowKind.NextUp
                 "resume" -> ProgressRowKind.Resume
