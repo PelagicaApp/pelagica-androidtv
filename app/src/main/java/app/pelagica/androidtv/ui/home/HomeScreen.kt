@@ -53,6 +53,7 @@ import app.pelagica.androidtv.data.ProgressRowKind
 import app.pelagica.androidtv.ui.components.Spinner
 import app.pelagica.androidtv.ui.details.MovieDetailsScreen
 import app.pelagica.androidtv.ui.details.fadeAtTop
+import app.pelagica.androidtv.data.ItemsQuery
 import app.pelagica.androidtv.data.Library
 import app.pelagica.androidtv.ui.library.LibraryBrowseState
 import app.pelagica.androidtv.ui.library.LibraryCard
@@ -61,12 +62,18 @@ import app.pelagica.androidtv.ui.library.UuidListSaver
 import app.pelagica.androidtv.ui.main.TopBarInset
 import app.pelagica.androidtv.ui.player.PlayerActivity
 import app.pelagica.androidtv.ui.theme.TextMuted
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.CollectionType
+import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.SortOrder
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 private const val DefaultRowLimit = 20
 private const val DefaultMediaBarLimit = 10
+private const val DefaultRecentlyAddedLimit = 10
 
 private data class RowSlot(
     val section: HomeSection,
@@ -105,7 +112,7 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
         when (section) {
             is HomeSection.MediaBar -> jellyfin.homeItems(section.items, DefaultMediaBarLimit)
             is HomeSection.Items -> jellyfin.homeItems(section.items, DefaultRowLimit)
-            is HomeSection.Libraries -> emptyList()
+            is HomeSection.Libraries, is HomeSection.RecentlyAdded -> emptyList()
             is HomeSection.Progress -> {
                 val limit = section.limit ?: DefaultRowLimit
                 when (section.kind) {
@@ -131,22 +138,28 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
     }
 
     LaunchedEffect(Unit) {
+        val libraries = async { runCatching { jellyfin.libraries() }.getOrDefault(emptyList()) }
         val sections = jellyfin.pelagicaConfig().homeSections
         val bar = sections.filterIsInstance<HomeSection.MediaBar>().firstOrNull()
+        val rowSections = if (sections.any { it is HomeSection.RecentlyAdded }) {
+            sections.flatMap { if (it is HomeSection.RecentlyAdded) recentlyAddedRows(it, libraries.await()) else listOf(it) }
+        } else {
+            sections
+        }
         mediaBar = bar
         rows.clear()
-        rows += sections.filter { it !is HomeSection.MediaBar }.map { RowSlot(it) }
+        rows += rowSections.filter { it !is HomeSection.MediaBar }.map { RowSlot(it) }
         configLoaded = true
         coroutineScope {
             if (bar != null) launch { mediaBarItems = load(bar) }
             rows.toList().forEachIndexed { index, slot ->
                 launch {
                     rows[index] = if (slot.section is HomeSection.Libraries) {
-                        val libraries = runCatching { jellyfin.libraries() }.getOrDefault(emptyList())
+                        val loaded = libraries.await()
                         if (browsing == null) {
-                            browsing = libraries.firstOrNull { it.id.toString() == browsedLibraryId }?.let(::LibraryBrowseState)
+                            browsing = loaded.firstOrNull { it.id.toString() == browsedLibraryId }?.let(::LibraryBrowseState)
                         }
-                        slot.copy(libraries = libraries)
+                        slot.copy(libraries = loaded)
                     } else {
                         slot.copy(items = load(slot.section))
                     }
@@ -353,6 +366,28 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
         }
     }
 }
+
+private fun recentlyAddedRows(section: HomeSection.RecentlyAdded, libraries: List<Library>): List<HomeSection.Items> =
+    libraries
+        .filter { section.libraryIds.isEmpty() || it.id in section.libraryIds }
+        .mapNotNull { library ->
+            val type = when (library.collectionType) {
+                CollectionType.MOVIES -> BaseItemKind.MOVIE
+                CollectionType.TVSHOWS -> BaseItemKind.SERIES
+                CollectionType.BOXSETS -> BaseItemKind.BOX_SET
+                else -> return@mapNotNull null
+            }
+            HomeSection.Items(
+                title = "Recently Added in ${library.name}",
+                items = ItemsQuery(
+                    sortBy = listOf(ItemSortBy.DATE_CREATED),
+                    libraryId = library.id,
+                    types = listOf(type),
+                    sortOrder = SortOrder.DESCENDING,
+                    limit = section.limit ?: DefaultRecentlyAddedLimit,
+                ),
+            )
+        }
 
 @OptIn(ExperimentalFoundationApi::class)
 private class HomeBringIntoViewSpec(

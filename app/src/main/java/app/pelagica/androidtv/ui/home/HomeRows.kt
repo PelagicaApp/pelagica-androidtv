@@ -174,5 +174,6 @@ private val HomeSection.rowTitle: String?
         }
         is HomeSection.Items -> title
         is HomeSection.Libraries -> title ?: "Libraries"
+        is HomeSection.RecentlyAdded -> title
         is HomeSection.MediaBar -> null
     }

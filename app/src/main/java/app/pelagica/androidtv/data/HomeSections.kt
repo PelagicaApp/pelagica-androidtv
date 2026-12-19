@@ -74,6 +74,8 @@ sealed interface HomeSection {
 
     data class Libraries(val title: String?) : HomeSection
 
+    data class RecentlyAdded(val title: String?, val limit: Int?, val libraryIds: List<UUID>) : HomeSection
+
     companion object {
         val Defaults: List<HomeSection> = listOf(
             MediaBar(
@@ -94,6 +96,7 @@ sealed interface HomeSection {
                 detailFields = listOf(DetailField.ReleaseYearAndMonth),
                 useThumbImage = true,
             ),
+            RecentlyAdded(title = "Recently Added", limit = 20, libraryIds = emptyList()),
         )
 
         fun parseList(array: JSONArray): List<HomeSection> =
@@ -115,6 +118,11 @@ sealed interface HomeSection {
                     useThumbImage = json.optBoolean("useThumbImage", false),
                 )
                 "libraries" -> return Libraries(title)
+                "recentlyAdded" -> return RecentlyAdded(
+                    title = title,
+                    limit = json.optPositiveInt("limit"),
+                    libraryIds = json.optJSONArray("libraryIds")?.strings()?.mapNotNull { it.toUuidOrNull() }.orEmpty(),
+                )
                 "continueWatching" -> ProgressRowKind.ContinueWatching
                 "nextUp" -> ProgressRowKind.NextUp
                 "resume" -> ProgressRowKind.Resume
@@ -142,7 +150,7 @@ sealed interface HomeSection {
                     ?.mapNotNull { ItemSortBy.fromNameOrNull(it) }
                     ?.ifEmpty { null }
                     ?: listOf(ItemSortBy.RANDOM),
-                libraryId = json.optStringOrNull("libraryId")?.let { runCatching { UUID.fromString(it.toDashedUuid()) }.getOrNull() },
+                libraryId = json.optStringOrNull("libraryId")?.toUuidOrNull(),
                 types = json.optJSONArray("types")?.strings()?.mapNotNull { BaseItemKind.fromNameOrNull(it) }.orEmpty(),
                 genres = json.optJSONArray("genres")?.strings().orEmpty(),
                 tags = json.optJSONArray("tags")?.strings().orEmpty(),
@@ -164,11 +172,13 @@ sealed interface HomeSection {
         private fun <T> JSONArray.enums(entries: List<T>, key: (T) -> String): List<T> =
             strings().mapNotNull { value -> entries.firstOrNull { key(it) == value } }
 
-        private fun String.toDashedUuid(): String =
-            if (length == 32 && !contains('-')) {
+        private fun String.toUuidOrNull(): UUID? {
+            val dashed = if (length == 32 && !contains('-')) {
                 "${substring(0, 8)}-${substring(8, 12)}-${substring(12, 16)}-${substring(16, 20)}-${substring(20)}"
             } else {
                 this
             }
+            return runCatching { UUID.fromString(dashed) }.getOrNull()
+        }
     }
 }
