@@ -20,6 +20,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import app.pelagica.androidtv.data.Genre
 import app.pelagica.androidtv.data.Studio
+import app.pelagica.androidtv.data.Recommendation
+import app.pelagica.androidtv.R
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
+import kotlin.math.roundToInt
 import app.pelagica.androidtv.ui.components.CornerRadius
 import app.pelagica.androidtv.ui.components.focusRing
 import app.pelagica.androidtv.ui.theme.InputBorder
@@ -234,6 +241,51 @@ private fun Genre.tint(): Color {
 }
 
 @Composable
+internal fun RecommendationCard(
+    section: HomeSection.Recommended,
+    recommendation: Recommendation,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val item = recommendation.item
+    MediaCard(
+        title = item.name,
+        subtitle = item.productionYear?.toString().orEmpty(),
+        imageUrl = item.posterUrl,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        if (section.showSimilarity) {
+            SimilarityBadge(recommendation.similarity, Modifier.align(Alignment.TopStart).padding(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun SimilarityBadge(similarity: Double, modifier: Modifier = Modifier) {
+    val color = when {
+        similarity >= 0.6 -> Color(0xFF4ADE80)
+        similarity >= 0.3 -> Color(0xFFFACC15)
+        else -> Color(0xFFF87171)
+    }
+    Row(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_trending_up),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(color),
+            modifier = Modifier.size(14.dp),
+        )
+        Text(text = "${(similarity * 100).roundToInt()}%", color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 internal fun ItemsCard(section: HomeSection.Items, item: HomeItem, onClick: () -> Unit, modifier: Modifier) {
     MediaCard(
         title = item.name,
@@ -290,6 +342,7 @@ private val HomeSection.rowTitle: String?
         is HomeSection.Libraries -> title ?: "Libraries"
         is HomeSection.RecentlyAdded -> title
         is HomeSection.Genres -> title ?: "Genres"
+        is HomeSection.Recommended -> title ?: "Recommended for You"
         is HomeSection.Studios -> title ?: "Studios"
         is HomeSection.MediaBar -> null
     }

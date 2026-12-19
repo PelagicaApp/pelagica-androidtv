@@ -21,6 +21,7 @@ import org.jellyfin.sdk.api.client.extensions.authenticateUserByName
 import org.jellyfin.sdk.api.client.extensions.authenticateWithQuickConnect
 import org.jellyfin.sdk.api.client.extensions.authenticationApi
 import org.jellyfin.sdk.api.client.extensions.genreApi
+import org.jellyfin.sdk.api.client.extensions.systemApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.mediaInfoApi
@@ -58,7 +59,10 @@ import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
+import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.util.UUID
@@ -75,6 +79,8 @@ data class Library(
     val imageUrl: String?,
     val collectionType: CollectionType?,
 )
+
+data class Recommendation(val item: HomeItem, val similarity: Double)
 
 data class Studio(val id: UUID, val name: String, val itemCount: Int, val logoUrl: String?)
 
@@ -437,6 +443,53 @@ class JellyfinRepository(context: Context) {
             .awaitAll()
             .filter { it.itemCount > 0 }
             .sortedWith(compareByDescending<Genre> { it.itemCount }.thenBy { it.name })
+    }
+
+    suspend fun recommendations(streamystatsUrl: String, type: String, limit: Int): List<Recommendation> {
+        val token = api.accessToken ?: return emptyList()
+        val base = serviceOrigin(streamystatsUrl) ?: return emptyList()
+        fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
+        val serverId = runCatching { request("server info") { api.systemApi.getPublicSystemInfo().content.id } }.getOrNull()
+        val server = serverId?.let { "jellyfinServerId=${encode(it)}" }
+            ?: runCatching { URI(api.baseUrl).host }.getOrNull()?.let { "serverUrl=${encode(it)}" }
+            ?: return emptyList()
+        val url = "$base/api/recommendations?$server&format=full&type=${encode(type)}&limit=$limit"
+        val entries = withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = URL(url).openConnection() as HttpURLConnection
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 15_000
+                connection.setRequestProperty("Accept", "application/json")
+                connection.setRequestProperty("Authorization", "MediaBrowser Token=\"$token\"")
+                try {
+                    if (connection.responseCode != 200) return@runCatching emptyList()
+                    val data = JSONObject(connection.inputStream.bufferedReader().use { it.readText() }).getJSONArray("data")
+                    (0 until data.length()).mapNotNull { index ->
+                        val entry = data.getJSONObject(index)
+                        val id = entry.optJSONObject("item")?.optString("id")?.toUuidOrNull() ?: return@mapNotNull null
+                        id to entry.optDouble("similarity", 0.0)
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            }.onFailure { Log.w(TAG, "Failed to load recommendations", it) }.getOrDefault(emptyList())
+        }
+        if (entries.isEmpty()) return emptyList()
+        val items = request("recommendations") {
+            api.libraryApi.getItems(
+                ids = entries.map { it.first },
+                fields = HOME_FIELDS,
+                enableUserData = true,
+            ).content.items.map { it.toHomeItem() }
+        }.associateBy { it.id }
+        return entries.mapNotNull { (id, similarity) -> items[id]?.let { Recommendation(it, similarity) } }
+    }
+
+    private fun serviceOrigin(address: String): String? {
+        val value = address.trim().let { if ("://" in it) it else "https://$it" }
+        val uri = runCatching { URI(value) }.getOrNull() ?: return null
+        if (uri.host.isNullOrEmpty()) return null
+        return "${uri.scheme.lowercase()}://${uri.rawAuthority}"
     }
 
     suspend fun studios(limit: Int): List<Studio> = coroutineScope {

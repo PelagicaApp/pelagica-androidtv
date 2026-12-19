@@ -54,6 +54,7 @@ import app.pelagica.androidtv.ui.components.Spinner
 import app.pelagica.androidtv.ui.details.MovieDetailsScreen
 import app.pelagica.androidtv.ui.details.fadeAtTop
 import app.pelagica.androidtv.data.Genre
+import app.pelagica.androidtv.data.Recommendation
 import app.pelagica.androidtv.data.Studio
 import app.pelagica.androidtv.data.ItemsQuery
 import app.pelagica.androidtv.data.Library
@@ -85,12 +86,14 @@ private data class RowSlot(
     val libraries: List<Library>? = null,
     val genres: List<Genre>? = null,
     val studios: List<Studio>? = null,
+    val recommendations: List<Recommendation>? = null,
 ) {
     private val content: List<*>?
         get() = when (section) {
             is HomeSection.Libraries -> libraries
             is HomeSection.Genres -> genres
             is HomeSection.Studios -> studios
+            is HomeSection.Recommended -> recommendations
             else -> items
         }
     val loaded: Boolean get() = content != null
@@ -125,7 +128,7 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
         when (section) {
             is HomeSection.MediaBar -> jellyfin.homeItems(section.items, DefaultMediaBarLimit)
             is HomeSection.Items -> jellyfin.homeItems(section.items, DefaultRowLimit)
-            is HomeSection.Libraries, is HomeSection.Genres, is HomeSection.Studios, is HomeSection.RecentlyAdded -> emptyList()
+            is HomeSection.Libraries, is HomeSection.Genres, is HomeSection.Studios, is HomeSection.Recommended, is HomeSection.RecentlyAdded -> emptyList()
             is HomeSection.Progress -> {
                 val limit = section.limit ?: DefaultRowLimit
                 when (section.kind) {
@@ -152,7 +155,8 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
 
     LaunchedEffect(Unit) {
         val libraries = async { runCatching { jellyfin.libraries() }.getOrDefault(emptyList()) }
-        val sections = jellyfin.pelagicaConfig().homeSections
+        val config = jellyfin.pelagicaConfig()
+        val sections = config.homeSections
         val bar = sections.filterIsInstance<HomeSection.MediaBar>().firstOrNull()
         val rowSections = if (sections.any { it is HomeSection.RecentlyAdded }) {
             sections.flatMap { if (it is HomeSection.RecentlyAdded) recentlyAddedRows(it, libraries.await()) else listOf(it) }
@@ -181,6 +185,17 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
                                 browsing = loaded.firstOrNull { it.id.toString() == browsedId }?.let { LibraryBrowseState(it) }
                             }
                             slot.copy(genres = loaded)
+                        }
+                        is HomeSection.Recommended -> {
+                            val url = config.streamystatsUrl
+                            val loaded = if (url == null) {
+                                emptyList()
+                            } else {
+                                runCatching {
+                                    jellyfin.recommendations(url, section.type, section.limit ?: DefaultRowLimit)
+                                }.getOrDefault(emptyList())
+                            }
+                            slot.copy(recommendations = loaded)
                         }
                         is HomeSection.Studios -> {
                             val loaded = runCatching { jellyfin.studios(section.limit ?: DefaultStudioLimit) }.getOrDefault(emptyList())
@@ -376,6 +391,18 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
                                 },
                                 modifier = modifier,
                             )
+                        }
+                        is HomeSection.Recommended -> HomeRow(
+                            section = section,
+                            items = slot.recommendations,
+                            key = { it.item.id },
+                            rowState = rowState,
+                            focusItemId = focusItemId,
+                            onItemFocused = onItemFocused,
+                            scrollToStart = false,
+                            onScrolledToStart = {},
+                        ) { recommendation, modifier ->
+                            RecommendationCard(section, recommendation, { open(recommendation.item.id) }, modifier)
                         }
                         is HomeSection.Studios -> HomeRow(
                             section = section,

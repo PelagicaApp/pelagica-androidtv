@@ -7,6 +7,7 @@ import org.json.JSONObject
 data class PelagicaConfig(
     val itemPage: ItemPageSettings = ItemPageSettings(),
     val homeSections: List<HomeSection> = HomeSection.Defaults,
+    val streamystatsUrl: String? = null,
 ) {
     companion object {
         val Fallback = PelagicaConfig()
@@ -14,9 +15,12 @@ data class PelagicaConfig(
         fun parse(json: String): PelagicaConfig {
             val root = JSONObject(json)
             val homeSections = root.optJSONArray("homeScreenSections")?.let(HomeSection::parseList) ?: HomeSection.Defaults
-            val itemPage = root.optJSONObject("itemPage") ?: return PelagicaConfig(homeSections = homeSections)
+            val streamystatsUrl = root.optString("streamystatsUrl").trim().ifEmpty { null }
+            val itemPage = root.optJSONObject("itemPage")
+                ?: return PelagicaConfig(homeSections = homeSections, streamystatsUrl = streamystatsUrl)
             return PelagicaConfig(
                 homeSections = homeSections,
+                streamystatsUrl = streamystatsUrl,
                 itemPage = ItemPageSettings(
                     detailBadges = itemPage.optJSONArray("detailBadges")
                         ?.strings()

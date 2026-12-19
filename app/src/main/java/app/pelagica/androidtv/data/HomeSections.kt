@@ -76,6 +76,8 @@ sealed interface HomeSection {
 
     data class Genres(val title: String?, val limit: Int?) : HomeSection
 
+    data class Recommended(val title: String?, val type: String, val limit: Int?, val showSimilarity: Boolean) : HomeSection
+
     data class Studios(val title: String?, val limit: Int?) : HomeSection
 
     data class RecentlyAdded(val title: String?, val limit: Int?, val libraryIds: List<UUID>) : HomeSection
@@ -123,6 +125,12 @@ sealed interface HomeSection {
                 )
                 "libraries" -> return Libraries(title)
                 "genres" -> return Genres(title, json.optPositiveInt("limit"))
+                "streamystatsRecommended" -> return Recommended(
+                    title = title,
+                    type = json.optStringOrNull("recommendationType") ?: "all",
+                    limit = json.optPositiveInt("limit"),
+                    showSimilarity = json.optBoolean("showSimilarity", true),
+                )
                 "studios" -> return Studios(title, json.optPositiveInt("limit"))
                 "recentlyAdded" -> return RecentlyAdded(
                     title = title,
@@ -178,13 +186,14 @@ sealed interface HomeSection {
         private fun <T> JSONArray.enums(entries: List<T>, key: (T) -> String): List<T> =
             strings().mapNotNull { value -> entries.firstOrNull { key(it) == value } }
 
-        private fun String.toUuidOrNull(): UUID? {
-            val dashed = if (length == 32 && !contains('-')) {
-                "${substring(0, 8)}-${substring(8, 12)}-${substring(12, 16)}-${substring(16, 20)}-${substring(20)}"
-            } else {
-                this
-            }
-            return runCatching { UUID.fromString(dashed) }.getOrNull()
-        }
     }
+}
+
+internal fun String.toUuidOrNull(): UUID? {
+    val dashed = if (length == 32 && !contains('-')) {
+        "${substring(0, 8)}-${substring(8, 12)}-${substring(12, 16)}-${substring(16, 20)}-${substring(20)}"
+    } else {
+        this
+    }
+    return runCatching { UUID.fromString(dashed) }.getOrNull()
 }
