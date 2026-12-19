@@ -60,7 +60,7 @@ fun MainShell(
         ) { current ->
             Box(Modifier.fillMaxSize()) {
                 when (current) {
-                    MainTab.Home -> HomeScreen()
+                    MainTab.Home -> HomeScreen(jellyfin = jellyfin)
                     MainTab.Libraries -> LibrariesScreen(jellyfin = jellyfin)
                     MainTab.Search -> SearchScreen()
                     MainTab.Settings -> SettingsScreen(session = session, onSignOut = onSignOut)

@@ -3,6 +3,7 @@ package app.pelagica.androidtv.ui.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -22,6 +23,25 @@ import app.pelagica.androidtv.ui.theme.TextMuted
 
 @Composable
 internal fun ItemCard(item: LibraryItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    MediaCard(
+        title = item.name,
+        subtitle = item.year?.toString().orEmpty(),
+        imageUrl = item.imageUrl,
+        onClick = onClick,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun MediaCard(
+    title: String,
+    subtitle: String,
+    imageUrl: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    aspectRatio: Float = PosterRatio,
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
 
@@ -33,14 +53,15 @@ internal fun ItemCard(item: LibraryItem, onClick: () -> Unit, modifier: Modifier
         ),
     ) {
         Artwork(
-            imageUrl = item.imageUrl,
-            contentDescription = item.name,
-            aspectRatio = PosterRatio,
+            imageUrl = imageUrl,
+            contentDescription = title,
+            aspectRatio = aspectRatio,
             focused = focused,
+            overlay = overlay,
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = item.name,
+            text = title,
             color = if (focused) OnBackground else TextMuted,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
@@ -49,7 +70,7 @@ internal fun ItemCard(item: LibraryItem, onClick: () -> Unit, modifier: Modifier
             modifier = Modifier.padding(horizontal = 6.dp),
         )
         Text(
-            text = item.year?.toString().orEmpty(),
+            text = subtitle,
             color = TextMuted,
             fontSize = 12.sp,
             maxLines = 1,

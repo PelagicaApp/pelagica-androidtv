@@ -7,6 +7,8 @@ import app.pelagica.androidtv.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,6 +40,8 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemFields
+import org.jellyfin.sdk.model.api.ItemFilter
+import org.jellyfin.sdk.model.api.LocationType
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.MediaStreamProtocol
 import org.jellyfin.sdk.model.api.MediaStreamType
@@ -54,6 +58,7 @@ import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.UUID
 
 data class DiscoveredServer(val name: String, val address: String)
@@ -114,6 +119,36 @@ data class Episode(
 )
 
 data class ItemPage(val items: List<LibraryItem>, val totalCount: Int)
+
+/** An item as shown on the home screen: in the media bar, a poster row or a progress row. */
+data class HomeItem(
+    val id: UUID,
+    val type: BaseItemKind,
+    val name: String,
+    val seriesName: String?,
+    val seasonNumber: Int?,
+    val episodeNumber: Int?,
+    val premiereDate: LocalDate?,
+    val productionYear: Int?,
+    val communityRating: Float?,
+    val officialRating: String?,
+    val runtimeTicks: Long?,
+    val positionTicks: Long,
+    val childCount: Int?,
+    val recursiveItemCount: Int?,
+    val genres: List<String>,
+    val overview: String?,
+    val posterUrl: String?,
+    val landscapeUrl: String?,
+    /** The series' thumb or backdrop for episodes; null for anything else. */
+    val seriesLandscapeUrl: String?,
+    val backdropUrl: String?,
+    val logoUrl: String?,
+    val isFavorite: Boolean,
+    val isOnWatchlist: Boolean,
+    val lastPlayed: LocalDateTime?,
+    val dateCreated: LocalDateTime?,
+)
 
 data class QuickConnectCode(val code: String, val secret: String)
 
@@ -356,6 +391,96 @@ class JellyfinRepository(context: Context) {
     suspend fun nextEpisode(seriesId: UUID): Episode? = request("next episode") {
         val nextUp = api.showApi.getNextUp(seriesId = seriesId, limit = 1).content.items.firstOrNull()
         (nextUp ?: api.showApi.getEpisodes(seriesId, limit = 1).content.items.firstOrNull())?.toEpisode()
+    }
+
+    suspend fun homeItems(query: ItemsQuery, fallbackLimit: Int): List<HomeItem> = request("items") {
+        api.libraryApi.getItems(
+            parentId = query.libraryId,
+            includeItemTypes = query.types.ifEmpty { listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES) },
+            locationTypes = listOf(LocationType.FILE_SYSTEM),
+            recursive = true,
+            sortBy = query.sortBy,
+            sortOrder = listOf(query.sortOrder),
+            limit = query.limit ?: fallbackLimit,
+            isFavorite = query.isFavorite,
+            filters = listOfNotNull(
+                ItemFilter.IS_UNPLAYED.takeIf { query.isUnplayed },
+                ItemFilter.LIKES.takeIf { query.isOnWatchlist },
+            ),
+            genres = query.genres.ifEmpty { null },
+            tags = query.tags.ifEmpty { null },
+            fields = HOME_FIELDS,
+            enableUserData = true,
+        ).content.items.map { it.toHomeItem() }
+    }
+
+    suspend fun resumeItems(limit: Int, types: List<BaseItemKind>? = null): List<HomeItem> = request("resume items") {
+        api.libraryApi.getResumeItems(
+            limit = limit,
+            fields = HOME_FIELDS,
+            enableUserData = true,
+            includeItemTypes = types,
+        ).content.items.map { it.toHomeItem() }
+    }
+
+    suspend fun nextUp(limit: Int, includeResumable: Boolean?): List<HomeItem> = request("next up") {
+        api.showApi.getNextUp(
+            limit = limit,
+            fields = HOME_FIELDS,
+            enableUserData = true,
+            enableResumable = includeResumable,
+        ).content.items.map { it.toHomeItem() }
+    }
+
+    suspend fun continueWatching(limit: Int): List<HomeItem> = coroutineScope {
+        val resume = async { resumeItems(limit * 2, listOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE)) }
+        val next = async { nextUp(limit, includeResumable = null) }
+        (resume.await() + next.await())
+            .distinctBy { it.id }
+            .sortedByDescending { it.lastPlayed ?: it.dateCreated ?: LocalDateTime.MIN }
+            .take(limit)
+    }
+
+    private fun BaseItemDto.toHomeItem(): HomeItem {
+        fun url(itemId: UUID?, type: ImageType, tag: String?, maxWidth: Int) =
+            if (itemId != null && tag != null) api.imageApi.getItemImageUrl(itemId, type, maxWidth = maxWidth, tag = tag) else null
+        val backdrop = url(id, ImageType.BACKDROP, backdropImageTags?.firstOrNull(), maxWidth = 1920)
+        val primary = url(id, ImageType.PRIMARY, imageTags?.get(ImageType.PRIMARY), maxWidth = 600)
+        return HomeItem(
+            id = id,
+            type = type,
+            name = name ?: "Untitled",
+            seriesName = seriesName,
+            seasonNumber = parentIndexNumber,
+            episodeNumber = indexNumber,
+            premiereDate = premiereDate?.toLocalDate(),
+            productionYear = productionYear,
+            communityRating = communityRating,
+            officialRating = officialRating,
+            runtimeTicks = runTimeTicks,
+            positionTicks = userData?.playbackPositionTicks ?: 0,
+            childCount = childCount,
+            recursiveItemCount = recursiveItemCount,
+            genres = genres.orEmpty(),
+            overview = overview,
+            posterUrl = url(id, ImageType.PRIMARY, imageTags?.get(ImageType.PRIMARY), maxWidth = 400),
+            landscapeUrl = url(id, ImageType.THUMB, imageTags?.get(ImageType.THUMB), maxWidth = 600)
+                ?: url(id, ImageType.BACKDROP, backdropImageTags?.firstOrNull(), maxWidth = 600)
+                ?: primary,
+            seriesLandscapeUrl = if (type == BaseItemKind.EPISODE) {
+                url(seriesId, ImageType.THUMB, seriesThumbImageTag, maxWidth = 600)
+                    ?: url(parentThumbItemId, ImageType.THUMB, parentThumbImageTag, maxWidth = 600)
+                    ?: url(parentBackdropItemId, ImageType.BACKDROP, parentBackdropImageTags?.firstOrNull(), maxWidth = 600)
+            } else {
+                null
+            },
+            backdropUrl = backdrop,
+            logoUrl = url(id, ImageType.LOGO, imageTags?.get(ImageType.LOGO), maxWidth = 800),
+            isFavorite = userData?.isFavorite == true,
+            isOnWatchlist = userData?.likes == true,
+            lastPlayed = userData?.lastPlayedDate,
+            dateCreated = dateCreated,
+        )
     }
 
     private suspend fun <T> request(what: String, block: suspend () -> T): T =
@@ -656,6 +781,7 @@ class JellyfinRepository(context: Context) {
         const val TAG = "JellyfinRepository"
         const val TICKS_PER_MINUTE = 600_000_000L
         const val TICKS_PER_MS = 10_000L
+        val HOME_FIELDS = listOf(ItemFields.OVERVIEW, ItemFields.GENRES, ItemFields.CHILD_COUNT, ItemFields.DATE_CREATED)
         val BEST_SCORES = listOf(
             RecommendedServerInfoScore.GREAT,
             RecommendedServerInfoScore.GOOD,

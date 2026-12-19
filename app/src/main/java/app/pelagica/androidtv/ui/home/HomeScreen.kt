@@ -1,10 +1,306 @@
 package app.pelagica.androidtv.ui.home
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import app.pelagica.androidtv.R
-import app.pelagica.androidtv.ui.main.PlaceholderScreen
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.tv.material3.Text
+import app.pelagica.androidtv.data.HomeItem
+import app.pelagica.androidtv.data.HomeSection
+import app.pelagica.androidtv.data.JellyfinRepository
+import app.pelagica.androidtv.data.ProgressRowKind
+import app.pelagica.androidtv.ui.components.Spinner
+import app.pelagica.androidtv.ui.details.MovieDetailsScreen
+import app.pelagica.androidtv.ui.details.fadeAtTop
+import app.pelagica.androidtv.ui.library.UuidListSaver
+import app.pelagica.androidtv.ui.main.TopBarInset
+import app.pelagica.androidtv.ui.player.PlayerActivity
+import app.pelagica.androidtv.ui.theme.TextMuted
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import java.util.UUID
 
+private const val DefaultRowLimit = 20
+private const val DefaultMediaBarLimit = 10
+
+private data class RowSlot(val section: HomeSection, val items: List<HomeItem>?)
+
+private data class FocusTarget(val row: Int, val itemId: UUID)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun HomeScreen() {
-    PlaceholderScreen(icon = R.drawable.ic_home, title = "Home")
+internal fun HomeScreen(jellyfin: JellyfinRepository) {
+    val scope = rememberCoroutineScope()
+    var configLoaded by remember { mutableStateOf(false) }
+    var mediaBar by remember { mutableStateOf<HomeSection.MediaBar?>(null) }
+    var mediaBarItems by remember { mutableStateOf<List<HomeItem>?>(null) }
+    var mediaBarIndex by rememberSaveable { mutableIntStateOf(0) }
+    val rows = remember { mutableStateListOf<RowSlot>() }
+    val listState = rememberLazyListState()
+    val rowStates = remember { mutableMapOf<Int, LazyListState>() }
+    val scrollToStart = remember { mutableStateListOf<Int>() }
+    val watchFocus = remember { FocusRequester() }
+
+    val openItems = rememberSaveable(saver = UuidListSaver) { mutableStateListOf() }
+    var lastOpened by remember { mutableStateOf<FocusTarget?>(null) }
+    var returnFocus by remember { mutableStateOf<FocusTarget?>(null) }
+
+    suspend fun load(section: HomeSection): List<HomeItem> = runCatching {
+        when (section) {
+            is HomeSection.MediaBar -> jellyfin.homeItems(section.items, DefaultMediaBarLimit)
+            is HomeSection.Items -> jellyfin.homeItems(section.items, DefaultRowLimit)
+            is HomeSection.Progress -> {
+                val limit = section.limit ?: DefaultRowLimit
+                when (section.kind) {
+                    ProgressRowKind.ContinueWatching -> jellyfin.continueWatching(limit)
+                    ProgressRowKind.NextUp -> jellyfin.nextUp(limit, includeResumable = false)
+                    ProgressRowKind.Resume -> jellyfin.resumeItems(limit)
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun refreshProgressRows() {
+        rows.forEachIndexed { index, slot ->
+            if (slot.section !is HomeSection.Progress) return@forEachIndexed
+            scope.launch {
+                val items = load(slot.section)
+                if (index >= rows.size || rows[index].section != slot.section) return@launch
+                val previousFirst = rows[index].items?.firstOrNull()?.id
+                rows[index] = slot.copy(items = items)
+                if (items.firstOrNull()?.id != previousFirst) scrollToStart += index
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val sections = jellyfin.pelagicaConfig().homeSections
+        val bar = sections.filterIsInstance<HomeSection.MediaBar>().firstOrNull()
+        mediaBar = bar
+        rows.clear()
+        rows += sections.filter { it !is HomeSection.MediaBar }.map { RowSlot(it, null) }
+        configLoaded = true
+        coroutineScope {
+            if (bar != null) launch { mediaBarItems = load(bar) }
+            rows.toList().forEachIndexed { index, slot ->
+                launch { rows[index] = slot.copy(items = load(slot.section)) }
+            }
+        }
+    }
+
+    val context = LocalContext.current
+    val player = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        refreshProgressRows()
+    }
+    fun play(id: UUID) = player.launch(PlayerActivity.intent(context, id))
+
+    val openItem = openItems.lastOrNull()
+    if (openItem != null) {
+        key(openItems.size) {
+            MovieDetailsScreen(
+                jellyfin = jellyfin,
+                itemId = openItem,
+                onOpenItem = { openItems += it },
+                onBack = {
+                    openItems.removeAt(openItems.lastIndex)
+                    if (openItems.isEmpty()) {
+                        returnFocus = lastOpened
+                        refreshProgressRows()
+                    }
+                },
+            )
+        }
+        return
+    }
+
+    if (!configLoaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Spinner(color = TextMuted) }
+        return
+    }
+
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val mediaBarOnScreen by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 200 }
+    }
+
+    val density = LocalDensity.current
+    val defaultSpec = LocalBringIntoViewSpec.current
+    val columnSpec = remember(density) {
+        HomeBringIntoViewSpec(with(density) { RowTitleHeight.toPx() }, listState)
+    }
+    val bar = mediaBar
+    val barItems = mediaBarItems
+    val visibleRows = rows.withIndex().filter { it.value.items?.isEmpty() != true }
+
+    val holdFocus = remember { FocusRequester() }
+    val nothingFocusable = (bar == null || barItems.isNullOrEmpty()) && visibleRows.none { it.value.items != null }
+
+    var barHeightPx by remember { mutableIntStateOf(0) }
+    val barScrolledOff by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    if (bar != null && !barItems.isNullOrEmpty() && barHeightPx > 0) {
+        MediaBarBackdrop(
+            item = barItems[mediaBarIndex.coerceIn(barItems.indices)],
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(TopBarInset + with(density) { barHeightPx.toDp() })
+                .graphicsLayer {
+                    translationY = -listState.firstVisibleItemScrollOffset.toFloat()
+                    alpha = if (barScrolledOff) 0f else 1f
+                },
+        )
+    }
+
+    CompositionLocalProvider(LocalBringIntoViewSpec provides columnSpec) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = TopBarInset)
+                .fadeAtTop()
+                .focusProperties {
+                    onEnter = {
+                        val fromTopBar = requestedFocusDirection == FocusDirection.Down
+                        if (fromTopBar && listState.firstVisibleItemIndex == 0 && !barItems.isNullOrEmpty()) {
+                            watchFocus.requestFocus()
+                        }
+                    }
+                }
+                .focusGroup(),
+            contentPadding = PaddingValues(bottom = 48.dp),
+        ) {
+            if (bar != null && barItems?.isEmpty() != true) {
+                item(key = "mediaBar") {
+                    val barModifier = Modifier
+                        .fillParentMaxHeight(0.78f)
+                        .fillMaxWidth()
+                        .onSizeChanged { barHeightPx = it.height }
+                    if (barItems == null) {
+                        Box(barModifier, contentAlignment = Alignment.Center) { Spinner(color = TextMuted) }
+                    } else {
+                        MediaBar(
+                            section = bar,
+                            items = barItems,
+                            index = mediaBarIndex,
+                            onIndexChange = { mediaBarIndex = it },
+                            autoAdvance = mediaBarOnScreen && lifecycleState.isAtLeast(Lifecycle.State.RESUMED),
+                            watchFocus = watchFocus,
+                            onOpen = { item ->
+                                lastOpened = FocusTarget(-1, item.id)
+                                openItems += item.id
+                            },
+                            onToggleFavorite = { item, favorite -> jellyfin.setFavorite(item.id, favorite) },
+                            onToggleWatchlist = { item, watchlist -> jellyfin.setOnWatchlist(item.id, watchlist) },
+                            onFocusChanged = { columnSpec.mediaBarFocused = it },
+                            modifier = barModifier,
+                        )
+                        if (returnFocus?.row == -1) {
+                            LaunchedEffect(Unit) {
+                                watchFocus.requestFocus()
+                                returnFocus = null
+                            }
+                        }
+                    }
+                }
+            }
+
+            itemsIndexed(visibleRows, key = { _, row -> row.index }) { _, (index, slot) ->
+                CompositionLocalProvider(LocalBringIntoViewSpec provides defaultSpec) {
+                    HomeRow(
+                        section = slot.section,
+                        items = slot.items,
+                        rowState = rowStates.getOrPut(index) { LazyListState() },
+                        onClick = { item ->
+                            if (slot.section is HomeSection.Progress) {
+                                play(item.id)
+                            } else {
+                                lastOpened = FocusTarget(index, item.id)
+                                openItems += item.id
+                            }
+                        },
+                        focusItemId = returnFocus?.takeIf { it.row == index }?.itemId,
+                        onItemFocused = { returnFocus = null },
+                        scrollToStart = index in scrollToStart,
+                        onScrolledToStart = { scrollToStart -= index },
+                    )
+                }
+            }
+
+            if (nothingFocusable) {
+                item(key = "placeholder") {
+                    val allLoaded = barItems != null && rows.all { it.items != null }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 48.dp, top = 24.dp)
+                            .focusRequester(holdFocus)
+                            .focusable(),
+                    ) {
+                        if (allLoaded) Text(text = "Nothing to show yet", color = TextMuted, fontSize = 16.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private class HomeBringIntoViewSpec(
+    private val topInsetPx: Float,
+    private val listState: LazyListState,
+) : BringIntoViewSpec {
+    var mediaBarFocused = false
+
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        if (mediaBarFocused && listState.firstVisibleItemIndex == 0) {
+            return -listState.firstVisibleItemScrollOffset.toFloat()
+        }
+        val aboveTop = offset - topInsetPx
+        val belowBottom = offset + size - containerSize
+        return when {
+            aboveTop < 0 -> aboveTop
+            belowBottom > 0 -> minOf(belowBottom, aboveTop)
+            else -> 0f
+        }
+    }
 }

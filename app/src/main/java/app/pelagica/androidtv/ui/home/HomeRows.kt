@@ -1,0 +1,171 @@
+package app.pelagica.androidtv.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
+import app.pelagica.androidtv.data.HomeItem
+import app.pelagica.androidtv.data.HomeSection
+import app.pelagica.androidtv.data.ProgressRowKind
+import app.pelagica.androidtv.ui.components.ArtworkSkeleton
+import app.pelagica.androidtv.ui.components.LandscapeRatio
+import app.pelagica.androidtv.ui.components.MediaCard
+import app.pelagica.androidtv.ui.components.PosterRatio
+import app.pelagica.androidtv.ui.theme.OnBackground
+import java.util.UUID
+
+internal val PosterCardWidth = 132.dp
+internal val LandscapeCardWidth = 220.dp
+
+internal val RowTitleHeight = 32.dp
+
+internal val HomeSection.isLandscape: Boolean
+    get() = this is HomeSection.Progress || (this is HomeSection.Items && useThumbImage)
+
+@Composable
+internal fun HomeRow(
+    section: HomeSection,
+    items: List<HomeItem>?,
+    rowState: LazyListState,
+    onClick: (HomeItem) -> Unit,
+    focusItemId: UUID?,
+    onItemFocused: () -> Unit,
+    scrollToStart: Boolean,
+    onScrolledToStart: () -> Unit,
+) {
+    val title = section.rowTitle
+    val landscape = section.isLandscape
+    val cardWidth = if (landscape) LandscapeCardWidth else PosterCardWidth
+    val returnFocus = remember { FocusRequester() }
+
+    if (scrollToStart) {
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            rowState.scrollToItem(0)
+            onScrolledToStart()
+        }
+    }
+
+    Column(Modifier.padding(top = 8.dp)) {
+        if (title != null) {
+            Text(
+                text = title,
+                color = OnBackground,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 48.dp, bottom = 6.dp),
+            )
+        }
+        if (items == null) {
+            LazyRow(
+                userScrollEnabled = false,
+                contentPadding = PaddingValues(horizontal = 42.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(8) {
+                    Box(Modifier.width(cardWidth)) {
+                        ArtworkSkeleton(if (landscape) LandscapeRatio else PosterRatio)
+                    }
+                }
+            }
+            return@Column
+        }
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = 42.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            items(items, key = { it.id }) { item ->
+                val modifier = Modifier
+                    .width(cardWidth)
+                    .then(if (item.id == focusItemId) Modifier.focusRequester(returnFocus) else Modifier)
+                when (section) {
+                    is HomeSection.Progress -> ProgressCard(section, item, onClick = { onClick(item) }, modifier)
+                    is HomeSection.Items -> MediaCard(
+                        title = item.name,
+                        subtitle = item.detailFieldsText(section.detailFields),
+                        imageUrl = if (section.useThumbImage) item.landscapeUrl else item.posterUrl,
+                        aspectRatio = if (section.useThumbImage) LandscapeRatio else PosterRatio,
+                        onClick = { onClick(item) },
+                        modifier = modifier,
+                    )
+                    is HomeSection.MediaBar -> Unit
+                }
+                if (item.id == focusItemId) {
+                    LaunchedEffect(Unit) {
+                        returnFocus.requestFocus()
+                        onItemFocused()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgressCard(section: HomeSection.Progress, item: HomeItem, onClick: () -> Unit, modifier: Modifier) {
+    val imageUrl = (if (section.useSeriesImage) item.seriesLandscapeUrl else null) ?: item.landscapeUrl
+    MediaCard(
+        title = item.titleLineText(section.titleLine),
+        subtitle = item.detailLineText(section.detailLines),
+        imageUrl = imageUrl,
+        aspectRatio = LandscapeRatio,
+        onClick = onClick,
+        modifier = modifier,
+    ) {
+        item.progress?.let { progress ->
+            ProgressBar(progress, Modifier.align(Alignment.BottomStart))
+        }
+    }
+}
+
+@Composable
+private fun ProgressBar(progress: Float, modifier: Modifier = Modifier, height: Dp = 4.dp) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(Color.Black.copy(alpha = 0.4f)),
+    ) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(progress)
+                .background(Color.White),
+        )
+    }
+}
+
+private val HomeSection.rowTitle: String?
+    get() = when (this) {
+        is HomeSection.Progress -> title ?: when (kind) {
+            ProgressRowKind.ContinueWatching -> "Continue Watching"
+            ProgressRowKind.NextUp -> "Next Up"
+            ProgressRowKind.Resume -> "Resume"
+        }
+        is HomeSection.Items -> title
+        is HomeSection.MediaBar -> null
+    }

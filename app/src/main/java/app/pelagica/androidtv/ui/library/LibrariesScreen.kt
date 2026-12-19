@@ -203,7 +203,7 @@ private fun LibraryCard(library: Library, onClick: () -> Unit, modifier: Modifie
     }
 }
 
-private val UuidListSaver = listSaver<SnapshotStateList<UUID>, String>(
+internal val UuidListSaver = listSaver<SnapshotStateList<UUID>, String>(
     save = { list -> list.map(UUID::toString) },
     restore = { saved -> mutableStateListOf(*saved.map(UUID::fromString).toTypedArray()) },
 )

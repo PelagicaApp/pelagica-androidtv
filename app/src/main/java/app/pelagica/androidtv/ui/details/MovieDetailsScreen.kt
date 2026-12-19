@@ -433,7 +433,7 @@ private fun MetaText(text: String) {
 }
 
 @Composable
-private fun IconButton(
+internal fun IconButton(
     @DrawableRes icon: Int,
     text: String,
     style: ButtonStyle,
@@ -486,7 +486,7 @@ private fun SimilarRow(items: List<LibraryItem>, onOpenItem: (UUID) -> Unit) {
     }
 }
 
-private fun Modifier.fadeAtTop(): Modifier = this
+internal fun Modifier.fadeAtTop(): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
     .drawWithContent {
         drawContent()
