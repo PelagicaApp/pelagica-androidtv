@@ -31,6 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import app.pelagica.androidtv.data.Genre
+import app.pelagica.androidtv.data.ItemSort
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.CancellationException
 import app.pelagica.androidtv.data.ItemPage
 import app.pelagica.androidtv.data.JellyfinRepository
 import app.pelagica.androidtv.data.Library
@@ -55,11 +59,22 @@ private const val PrefetchDistance = 24
 internal class LibraryBrowseState(
     val id: UUID,
     val title: String,
-    val loadPage: suspend JellyfinRepository.(startIndex: Int, limit: Int) -> ItemPage,
+    val loadPage: suspend JellyfinRepository.(startIndex: Int, limit: Int, sort: ItemSort) -> ItemPage,
 ) {
-    constructor(library: Library) : this(library.id, library.name, { start, limit -> libraryItems(library, start, limit) })
-    constructor(studio: Studio) : this(studio.id, studio.name, { start, limit -> studioItems(studio.id, start, limit) })
-    constructor(genre: Genre) : this(genre.id, genre.name, { start, limit -> genreItems(genre.id, start, limit) })
+    constructor(library: Library) : this(library.id, library.name, { start, limit, sort -> libraryItems(library, start, limit, sort) })
+    constructor(studio: Studio) : this(studio.id, studio.name, { start, limit, sort -> studioItems(studio.id, start, limit, sort) })
+    constructor(genre: Genre) : this(genre.id, genre.name, { start, limit, sort -> genreItems(genre.id, start, limit, sort) })
+
+    var sort by mutableStateOf(ItemSort())
+        private set
+
+    fun changeSort(newSort: ItemSort) {
+        if (newSort == sort) return
+        sort = newSort
+        items.clear()
+        totalCount = null
+        error = null
+    }
 
     val items = mutableStateListOf<LibraryItem>()
     var totalCount by mutableStateOf<Int?>(null)
@@ -86,7 +101,8 @@ internal fun LibraryScreen(
     val gridState = state.gridState
     val targetFocus = remember { FocusRequester() }
 
-    LaunchedEffect(state.id) {
+    LaunchedEffect(state.id, state.sort) {
+        val sort = state.sort
         snapshotFlow {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val hasMore = totalCount.let { it == null || items.size < it }
@@ -94,13 +110,16 @@ internal fun LibraryScreen(
         }
             .filter { it >= 0 }
             .collect { loaded ->
-                runCatching { state.loadPage(jellyfin, loaded, PageSize) }
+                runCatching { state.loadPage(jellyfin, loaded, PageSize, sort) }
                     .onSuccess { page ->
                         val known = items.mapTo(HashSet()) { it.id }
                         items += page.items.filter { it.id !in known }
                         totalCount = if (page.items.isEmpty()) items.size else page.totalCount
                     }
-                    .onFailure { error = it.message ?: "Could not load items" }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        error = it.message ?: "Could not load items"
+                    }
             }
     }
 
@@ -119,9 +138,11 @@ internal fun LibraryScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
             // Holds focus while the first page loads, so it doesn't fall back to the top bar.
             Column(
                 Modifier
+                    .weight(1f)
                     .focusRequester(screenFocus)
                     .focusProperties { canFocus = items.isEmpty() && error == null }
                     .focusable()
@@ -140,6 +161,11 @@ internal fun LibraryScreen(
                         fontSize = 14.sp,
                     )
                 }
+            }
+            SortButton(
+                sort = state.sort,
+                onSortChange = state::changeSort,
+            )
             }
         }
 

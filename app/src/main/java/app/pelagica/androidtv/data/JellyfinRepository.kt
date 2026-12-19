@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import app.pelagica.androidtv.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -240,6 +241,8 @@ class JellyfinRepository(context: Context) {
             throw JellyfinException(
                 if (e.status == 401) "Invalid username or password" else "Sign in failed (HTTP ${e.status})"
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
@@ -258,6 +261,8 @@ class JellyfinRepository(context: Context) {
             throw JellyfinException(
                 if (e.status == 401) "Quick Connect is disabled on this server" else "Quick Connect failed (HTTP ${e.status})"
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
@@ -270,6 +275,8 @@ class JellyfinRepository(context: Context) {
         } catch (e: InvalidStatusException) {
             // The server forgets requests after a few minutes.
             throw JellyfinException(if (e.status == 404) "Quick Connect code expired" else "Quick Connect failed (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
@@ -280,6 +287,8 @@ class JellyfinRepository(context: Context) {
             api.authenticationApi.authenticateWithQuickConnect(secret).content
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Sign in failed (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
@@ -321,6 +330,8 @@ class JellyfinRepository(context: Context) {
             } else {
                 server to Session(server, username)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Server unreachable right now; keep the session and let later calls retry.
             server to Session(server, username)
@@ -333,6 +344,8 @@ class JellyfinRepository(context: Context) {
             withContext(Dispatchers.IO) { api.userViewApi.getUserViews().content.items }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not load libraries (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
@@ -351,15 +364,15 @@ class JellyfinRepository(context: Context) {
     }
 
     /** One page of a library's top-level items (movies, series or collections), sorted by name. */
-    suspend fun libraryItems(library: Library, startIndex: Int, limit: Int): ItemPage {
+    suspend fun libraryItems(library: Library, startIndex: Int, limit: Int, sort: ItemSort = ItemSort()): ItemPage {
         val result = try {
             withContext(Dispatchers.IO) {
                 api.libraryApi.getItems(
                     parentId = library.id,
                     includeItemTypes = LIBRARY_ITEM_TYPES[library.collectionType]?.let(::listOf).orEmpty(),
                     recursive = true,
-                    sortBy = listOf(ItemSortBy.SORT_NAME),
-                    sortOrder = listOf(SortOrder.ASCENDING),
+                    sortBy = sort.sortBy,
+                    sortOrder = listOf(sort.order),
                     startIndex = startIndex,
                     limit = limit,
                     imageTypeLimit = 1,
@@ -368,6 +381,8 @@ class JellyfinRepository(context: Context) {
             }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not load items (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load library items", e)
             throw JellyfinException("Could not reach the server")
@@ -380,6 +395,8 @@ class JellyfinRepository(context: Context) {
             withContext(Dispatchers.IO) { api.libraryApi.getSimilarItems(id, limit = limit).content }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not load similar items (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load similar items", e)
             throw JellyfinException("Could not reach the server")
@@ -521,13 +538,13 @@ class JellyfinRepository(context: Context) {
             .map { (id, value) -> Studio(id, value.first, value.second, studioLogos.logoUrl(value.first)) }
     }
 
-    suspend fun studioItems(studioId: UUID, startIndex: Int, limit: Int): ItemPage = request("items") {
+    suspend fun studioItems(studioId: UUID, startIndex: Int, limit: Int, sort: ItemSort = ItemSort()): ItemPage = request("items") {
         val result = api.libraryApi.getItems(
             studioIds = listOf(studioId),
             includeItemTypes = GENRE_ITEM_TYPES,
             recursive = true,
-            sortBy = listOf(ItemSortBy.SORT_NAME),
-            sortOrder = listOf(SortOrder.ASCENDING),
+            sortBy = sort.sortBy,
+            sortOrder = listOf(sort.order),
             startIndex = startIndex,
             limit = limit,
             imageTypeLimit = 1,
@@ -536,13 +553,13 @@ class JellyfinRepository(context: Context) {
         ItemPage(result.items.map { it.toLibraryItem() }, result.totalRecordCount)
     }
 
-    suspend fun genreItems(genreId: UUID, startIndex: Int, limit: Int): ItemPage = request("items") {
+    suspend fun genreItems(genreId: UUID, startIndex: Int, limit: Int, sort: ItemSort = ItemSort()): ItemPage = request("items") {
         val result = api.libraryApi.getItems(
             genreIds = listOf(genreId),
             includeItemTypes = GENRE_ITEM_TYPES,
             recursive = true,
-            sortBy = listOf(ItemSortBy.SORT_NAME),
-            sortOrder = listOf(SortOrder.ASCENDING),
+            sortBy = sort.sortBy,
+            sortOrder = listOf(sort.order),
             startIndex = startIndex,
             limit = limit,
             imageTypeLimit = 1,
@@ -655,6 +672,8 @@ class JellyfinRepository(context: Context) {
             withContext(Dispatchers.IO) { block() }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not load $what (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load $what", e)
             throw JellyfinException("Could not reach the server")
@@ -690,6 +709,8 @@ class JellyfinRepository(context: Context) {
             withContext(Dispatchers.IO) { api.libraryApi.getItem(id).content }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not load details (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load item details", e)
             throw JellyfinException("Could not reach the server")
@@ -879,6 +900,8 @@ class JellyfinRepository(context: Context) {
             }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not update favorites (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
@@ -891,6 +914,8 @@ class JellyfinRepository(context: Context) {
             }
         } catch (e: InvalidStatusException) {
             throw JellyfinException("Could not update watchlist (HTTP ${e.status})")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw JellyfinException("Could not reach the server")
         }
