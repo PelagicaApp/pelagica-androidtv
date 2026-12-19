@@ -54,6 +54,7 @@ import app.pelagica.androidtv.ui.components.Spinner
 import app.pelagica.androidtv.ui.details.MovieDetailsScreen
 import app.pelagica.androidtv.ui.details.fadeAtTop
 import app.pelagica.androidtv.data.Genre
+import app.pelagica.androidtv.data.Studio
 import app.pelagica.androidtv.data.ItemsQuery
 import app.pelagica.androidtv.data.Library
 import app.pelagica.androidtv.ui.library.LibraryBrowseState
@@ -76,17 +77,20 @@ private const val DefaultRowLimit = 20
 private const val DefaultMediaBarLimit = 10
 private const val DefaultRecentlyAddedLimit = 10
 private const val DefaultGenreLimit = 20
+private const val DefaultStudioLimit = 20
 
 private data class RowSlot(
     val section: HomeSection,
     val items: List<HomeItem>? = null,
     val libraries: List<Library>? = null,
     val genres: List<Genre>? = null,
+    val studios: List<Studio>? = null,
 ) {
     private val content: List<*>?
         get() = when (section) {
             is HomeSection.Libraries -> libraries
             is HomeSection.Genres -> genres
+            is HomeSection.Studios -> studios
             else -> items
         }
     val loaded: Boolean get() = content != null
@@ -121,7 +125,7 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
         when (section) {
             is HomeSection.MediaBar -> jellyfin.homeItems(section.items, DefaultMediaBarLimit)
             is HomeSection.Items -> jellyfin.homeItems(section.items, DefaultRowLimit)
-            is HomeSection.Libraries, is HomeSection.Genres, is HomeSection.RecentlyAdded -> emptyList()
+            is HomeSection.Libraries, is HomeSection.Genres, is HomeSection.Studios, is HomeSection.RecentlyAdded -> emptyList()
             is HomeSection.Progress -> {
                 val limit = section.limit ?: DefaultRowLimit
                 when (section.kind) {
@@ -177,6 +181,13 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
                                 browsing = loaded.firstOrNull { it.id.toString() == browsedId }?.let { LibraryBrowseState(it) }
                             }
                             slot.copy(genres = loaded)
+                        }
+                        is HomeSection.Studios -> {
+                            val loaded = runCatching { jellyfin.studios(section.limit ?: DefaultStudioLimit) }.getOrDefault(emptyList())
+                            if (browsing == null) {
+                                browsing = loaded.firstOrNull { it.id.toString() == browsedId }?.let { LibraryBrowseState(it) }
+                            }
+                            slot.copy(studios = loaded)
                         }
                         else -> slot.copy(items = load(section))
                     }
@@ -362,6 +373,26 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
                                     lastOpened = FocusTarget(index, genre.id)
                                     browsing = LibraryBrowseState(genre)
                                     browsedId = genre.id.toString()
+                                },
+                                modifier = modifier,
+                            )
+                        }
+                        is HomeSection.Studios -> HomeRow(
+                            section = section,
+                            items = slot.studios,
+                            key = { it.id },
+                            rowState = rowState,
+                            focusItemId = focusItemId,
+                            onItemFocused = onItemFocused,
+                            scrollToStart = false,
+                            onScrolledToStart = {},
+                        ) { studio, modifier ->
+                            StudioCard(
+                                studio = studio,
+                                onClick = {
+                                    lastOpened = FocusTarget(index, studio.id)
+                                    browsing = LibraryBrowseState(studio)
+                                    browsedId = studio.id.toString()
                                 },
                                 modifier = modifier,
                             )

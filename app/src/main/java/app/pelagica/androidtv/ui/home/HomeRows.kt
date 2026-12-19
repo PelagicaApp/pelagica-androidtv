@@ -10,7 +10,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import app.pelagica.androidtv.data.Genre
+import app.pelagica.androidtv.data.Studio
+import app.pelagica.androidtv.ui.components.CornerRadius
+import app.pelagica.androidtv.ui.components.focusRing
+import app.pelagica.androidtv.ui.theme.InputBorder
+import app.pelagica.androidtv.ui.theme.SurfaceMuted
+import app.pelagica.androidtv.ui.theme.TextMuted
+import coil3.compose.AsyncImage
 import app.pelagica.androidtv.ui.components.Artwork
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,7 +69,7 @@ internal val LandscapeCardWidth = 220.dp
 internal val RowTitleHeight = 32.dp
 
 internal val HomeSection.isLandscape: Boolean
-    get() = this is HomeSection.Progress || this is HomeSection.Libraries || this is HomeSection.Genres || (this is HomeSection.Items && useThumbImage)
+    get() = this is HomeSection.Progress || this is HomeSection.Libraries || this is HomeSection.Genres || this is HomeSection.Studios || (this is HomeSection.Items && useThumbImage)
 
 /** A titled, horizontally scrolling row; [items] is null while loading. */
 @Composable
@@ -163,6 +178,48 @@ internal fun GenreCard(genre: Genre, onClick: () -> Unit, modifier: Modifier) {
     }
 }
 
+@Composable
+internal fun StudioCard(studio: Studio, onClick: () -> Unit, modifier: Modifier) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    var logoFailed by remember(studio.logoUrl) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(CornerRadius)
+    Box(
+        modifier = modifier
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .focusRing(focused)
+            .fillMaxWidth()
+            .aspectRatio(LandscapeRatio)
+            .clip(shape)
+            .background(SurfaceMuted)
+            .border(1.dp, InputBorder, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (studio.logoUrl != null && !logoFailed) {
+            AsyncImage(
+                model = studio.logoUrl,
+                contentDescription = studio.name,
+                contentScale = ContentScale.Fit,
+                onError = { logoFailed = true },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(28.dp),
+            )
+        } else {
+            Text(
+                text = studio.name,
+                color = if (focused) OnBackground else TextMuted,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+    }
+}
+
 private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
 private fun Genre.tint(): Color {
@@ -233,5 +290,6 @@ private val HomeSection.rowTitle: String?
         is HomeSection.Libraries -> title ?: "Libraries"
         is HomeSection.RecentlyAdded -> title
         is HomeSection.Genres -> title ?: "Genres"
+        is HomeSection.Studios -> title ?: "Studios"
         is HomeSection.MediaBar -> null
     }

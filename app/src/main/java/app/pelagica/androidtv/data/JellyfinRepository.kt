@@ -76,6 +76,8 @@ data class Library(
     val collectionType: CollectionType?,
 )
 
+data class Studio(val id: UUID, val name: String, val itemCount: Int, val logoUrl: String?)
+
 data class Genre(val id: UUID, val name: String, val imageUrl: String?, val itemCount: Int)
 
 data class LibraryItem(val id: UUID, val name: String, val year: Int?, val imageUrl: String?)
@@ -160,6 +162,7 @@ class JellyfinException(message: String) : Exception(message)
 
 /** Wraps the Jellyfin SDK and persists the current server and access token. */
 class JellyfinRepository(context: Context) {
+    private val studioLogos = StudioLogos(context.applicationContext.cacheDir)
     private val jellyfin = createJellyfin {
         this.context = context.applicationContext
         clientInfo = ClientInfo(name = "Pelagica", version = BuildConfig.VERSION_NAME)
@@ -434,6 +437,50 @@ class JellyfinRepository(context: Context) {
             .awaitAll()
             .filter { it.itemCount > 0 }
             .sortedWith(compareByDescending<Genre> { it.itemCount }.thenBy { it.name })
+    }
+
+    suspend fun studios(limit: Int): List<Studio> = coroutineScope {
+        val logosReady = async { studioLogos.preload() }
+        val counts = HashMap<UUID, Pair<String, Int>>()
+        var startIndex = 0
+        while (true) {
+            val page = request("studios") {
+                api.libraryApi.getItems(
+                    includeItemTypes = GENRE_ITEM_TYPES,
+                    recursive = true,
+                    fields = listOf(ItemFields.STUDIOS),
+                    enableImages = false,
+                    startIndex = startIndex,
+                    limit = STUDIO_PAGE_SIZE,
+                ).content.items
+            }
+            for (studio in page.flatMap { it.studios.orEmpty() }) {
+                val name = studio.name ?: continue
+                counts[studio.id] = name to (counts[studio.id]?.second ?: 0) + 1
+            }
+            startIndex += page.size
+            if (page.size < STUDIO_PAGE_SIZE) break
+        }
+        logosReady.await()
+        counts.entries
+            .sortedWith(compareByDescending<Map.Entry<UUID, Pair<String, Int>>> { it.value.second }.thenBy { it.value.first.lowercase() })
+            .take(limit)
+            .map { (id, value) -> Studio(id, value.first, value.second, studioLogos.logoUrl(value.first)) }
+    }
+
+    suspend fun studioItems(studioId: UUID, startIndex: Int, limit: Int): ItemPage = request("items") {
+        val result = api.libraryApi.getItems(
+            studioIds = listOf(studioId),
+            includeItemTypes = GENRE_ITEM_TYPES,
+            recursive = true,
+            sortBy = listOf(ItemSortBy.SORT_NAME),
+            sortOrder = listOf(SortOrder.ASCENDING),
+            startIndex = startIndex,
+            limit = limit,
+            imageTypeLimit = 1,
+            enableImageTypes = listOf(ImageType.PRIMARY),
+        ).content
+        ItemPage(result.items.map { it.toLibraryItem() }, result.totalRecordCount)
     }
 
     suspend fun genreItems(genreId: UUID, startIndex: Int, limit: Int): ItemPage = request("items") {
@@ -863,6 +910,8 @@ class JellyfinRepository(context: Context) {
 
         /** What to list at the top level of each library type. */
         val GENRE_ITEM_TYPES = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES)
+
+        const val STUDIO_PAGE_SIZE = 300
 
         val LIBRARY_ITEM_TYPES = mapOf(
             CollectionType.MOVIES to BaseItemKind.MOVIE,

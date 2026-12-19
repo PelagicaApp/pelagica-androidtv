@@ -35,6 +35,7 @@ import app.pelagica.androidtv.data.ItemPage
 import app.pelagica.androidtv.data.JellyfinRepository
 import app.pelagica.androidtv.data.Library
 import app.pelagica.androidtv.data.LibraryItem
+import app.pelagica.androidtv.data.Studio
 import app.pelagica.androidtv.ui.components.ArtworkSkeleton
 import app.pelagica.androidtv.ui.components.ButtonStyle
 import app.pelagica.androidtv.ui.components.ItemCard
@@ -57,6 +58,7 @@ internal class LibraryBrowseState(
     val loadPage: suspend JellyfinRepository.(startIndex: Int, limit: Int) -> ItemPage,
 ) {
     constructor(library: Library) : this(library.id, library.name, { start, limit -> libraryItems(library, start, limit) })
+    constructor(studio: Studio) : this(studio.id, studio.name, { start, limit -> studioItems(studio.id, start, limit) })
     constructor(genre: Genre) : this(genre.id, genre.name, { start, limit -> genreItems(genre.id, start, limit) })
 
     val items = mutableStateListOf<LibraryItem>()
