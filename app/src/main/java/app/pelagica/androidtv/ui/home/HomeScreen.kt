@@ -53,6 +53,7 @@ import app.pelagica.androidtv.data.ProgressRowKind
 import app.pelagica.androidtv.ui.components.Spinner
 import app.pelagica.androidtv.ui.details.MovieDetailsScreen
 import app.pelagica.androidtv.ui.details.fadeAtTop
+import app.pelagica.androidtv.data.Genre
 import app.pelagica.androidtv.data.ItemsQuery
 import app.pelagica.androidtv.data.Library
 import app.pelagica.androidtv.ui.library.LibraryBrowseState
@@ -74,14 +75,22 @@ import java.util.UUID
 private const val DefaultRowLimit = 20
 private const val DefaultMediaBarLimit = 10
 private const val DefaultRecentlyAddedLimit = 10
+private const val DefaultGenreLimit = 20
 
 private data class RowSlot(
     val section: HomeSection,
     val items: List<HomeItem>? = null,
     val libraries: List<Library>? = null,
+    val genres: List<Genre>? = null,
 ) {
-    val loaded: Boolean get() = if (section is HomeSection.Libraries) libraries != null else items != null
-    val isEmpty: Boolean get() = (if (section is HomeSection.Libraries) libraries else items)?.isEmpty() == true
+    private val content: List<*>?
+        get() = when (section) {
+            is HomeSection.Libraries -> libraries
+            is HomeSection.Genres -> genres
+            else -> items
+        }
+    val loaded: Boolean get() = content != null
+    val isEmpty: Boolean get() = content?.isEmpty() == true
 }
 
 private data class FocusTarget(val row: Int, val itemId: UUID)
@@ -105,14 +114,14 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
     var returnFocus by remember { mutableStateOf<FocusTarget?>(null) }
 
     var browsing by remember { mutableStateOf<LibraryBrowseState?>(null) }
-    var browsedLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var browsedId by rememberSaveable { mutableStateOf<String?>(null) }
     var returnToLibraryItem by remember { mutableStateOf<UUID?>(null) }
 
     suspend fun load(section: HomeSection): List<HomeItem> = runCatching {
         when (section) {
             is HomeSection.MediaBar -> jellyfin.homeItems(section.items, DefaultMediaBarLimit)
             is HomeSection.Items -> jellyfin.homeItems(section.items, DefaultRowLimit)
-            is HomeSection.Libraries, is HomeSection.RecentlyAdded -> emptyList()
+            is HomeSection.Libraries, is HomeSection.Genres, is HomeSection.RecentlyAdded -> emptyList()
             is HomeSection.Progress -> {
                 val limit = section.limit ?: DefaultRowLimit
                 when (section.kind) {
@@ -154,14 +163,22 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
             if (bar != null) launch { mediaBarItems = load(bar) }
             rows.toList().forEachIndexed { index, slot ->
                 launch {
-                    rows[index] = if (slot.section is HomeSection.Libraries) {
-                        val loaded = libraries.await()
-                        if (browsing == null) {
-                            browsing = loaded.firstOrNull { it.id.toString() == browsedLibraryId }?.let(::LibraryBrowseState)
+                    rows[index] = when (val section = slot.section) {
+                        is HomeSection.Libraries -> {
+                            val loaded = libraries.await()
+                            if (browsing == null) {
+                                browsing = loaded.firstOrNull { it.id.toString() == browsedId }?.let { LibraryBrowseState(it) }
+                            }
+                            slot.copy(libraries = loaded)
                         }
-                        slot.copy(libraries = loaded)
-                    } else {
-                        slot.copy(items = load(slot.section))
+                        is HomeSection.Genres -> {
+                            val loaded = runCatching { jellyfin.genres(section.limit ?: DefaultGenreLimit) }.getOrDefault(emptyList())
+                            if (browsing == null) {
+                                browsing = loaded.firstOrNull { it.id.toString() == browsedId }?.let { LibraryBrowseState(it) }
+                            }
+                            slot.copy(genres = loaded)
+                        }
+                        else -> slot.copy(items = load(section))
                     }
                 }
             }
@@ -201,7 +218,7 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
             onBack = {
                 returnFocus = lastOpened
                 browsing = null
-                browsedLibraryId = null
+                browsedId = null
             },
             focusItemId = returnToLibraryItem,
             onItemFocused = { returnToLibraryItem = null },
@@ -324,7 +341,27 @@ internal fun HomeScreen(jellyfin: JellyfinRepository) {
                                 onClick = {
                                     lastOpened = FocusTarget(index, library.id)
                                     browsing = LibraryBrowseState(library)
-                                    browsedLibraryId = library.id.toString()
+                                    browsedId = library.id.toString()
+                                },
+                                modifier = modifier,
+                            )
+                        }
+                        is HomeSection.Genres -> HomeRow(
+                            section = section,
+                            items = slot.genres,
+                            key = { it.id },
+                            rowState = rowState,
+                            focusItemId = focusItemId,
+                            onItemFocused = onItemFocused,
+                            scrollToStart = false,
+                            onScrolledToStart = {},
+                        ) { genre, modifier ->
+                            GenreCard(
+                                genre = genre,
+                                onClick = {
+                                    lastOpened = FocusTarget(index, genre.id)
+                                    browsing = LibraryBrowseState(genre)
+                                    browsedId = genre.id.toString()
                                 },
                                 modifier = modifier,
                             )

@@ -72,7 +72,7 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
         state = runCatching { jellyfin.libraries() }.fold(
             onSuccess = { libraries ->
                 if (browsing == null) {
-                    browsing = libraries.firstOrNull { it.id.toString() == browsedLibraryId }?.let(::LibraryBrowseState)
+                    browsing = libraries.firstOrNull { it.id.toString() == browsedLibraryId }?.let { LibraryBrowseState(it) }
                 }
                 LibrariesState.Loaded(libraries)
             },
@@ -100,7 +100,7 @@ internal fun LibrariesScreen(jellyfin: JellyfinRepository) {
             state = browse,
             onOpenItem = { openItems += it.id },
             onBack = {
-                returnTo = browse.library.id
+                returnTo = browse.id
                 browsing = null
                 browsedLibraryId = null
             },

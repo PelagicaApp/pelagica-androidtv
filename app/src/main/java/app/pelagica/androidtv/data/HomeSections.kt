@@ -74,6 +74,8 @@ sealed interface HomeSection {
 
     data class Libraries(val title: String?) : HomeSection
 
+    data class Genres(val title: String?, val limit: Int?) : HomeSection
+
     data class RecentlyAdded(val title: String?, val limit: Int?, val libraryIds: List<UUID>) : HomeSection
 
     companion object {
@@ -118,6 +120,7 @@ sealed interface HomeSection {
                     useThumbImage = json.optBoolean("useThumbImage", false),
                 )
                 "libraries" -> return Libraries(title)
+                "genres" -> return Genres(title, json.optPositiveInt("limit"))
                 "recentlyAdded" -> return RecentlyAdded(
                     title = title,
                     limit = json.optPositiveInt("limit"),

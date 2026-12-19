@@ -1,6 +1,17 @@
 package app.pelagica.androidtv.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.text.style.TextOverflow
+import app.pelagica.androidtv.data.Genre
+import app.pelagica.androidtv.ui.components.Artwork
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +54,7 @@ internal val LandscapeCardWidth = 220.dp
 internal val RowTitleHeight = 32.dp
 
 internal val HomeSection.isLandscape: Boolean
-    get() = this is HomeSection.Progress || this is HomeSection.Libraries || (this is HomeSection.Items && useThumbImage)
+    get() = this is HomeSection.Progress || this is HomeSection.Libraries || this is HomeSection.Genres || (this is HomeSection.Items && useThumbImage)
 
 /** A titled, horizontally scrolling row; [items] is null while loading. */
 @Composable
@@ -120,6 +131,52 @@ internal fun <T> HomeRow(
 }
 
 @Composable
+internal fun GenreCard(genre: Genre, onClick: () -> Unit, modifier: Modifier) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val tint = remember(genre.id) { genre.tint() }
+    Artwork(
+        imageUrl = genre.imageUrl,
+        contentDescription = genre.name,
+        aspectRatio = LandscapeRatio,
+        focused = focused,
+        colorFilter = Grayscale,
+        modifier = modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.4f), Color.Black.copy(alpha = 0.8f))))
+                .background(tint.copy(alpha = 0.35f)),
+        )
+        Text(
+            text = genre.name,
+            color = if (focused) Color.White else Color.White.copy(alpha = 0.8f),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(12.dp),
+        )
+    }
+}
+
+private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+private fun Genre.tint(): Color {
+    var hash = -0x340d631b7bdddcdbL
+    for (byte in id.toString().toByteArray()) {
+        hash = (hash xor (byte.toLong() and 0xff)) * 0x100000001b3L
+    }
+    val hue = java.lang.Long.remainderUnsigned(hash, 360).toFloat()
+    val saturation = 0.35f + java.lang.Long.remainderUnsigned(hash ushr 16, 10) / 100f
+    val lightness = 0.42f + java.lang.Long.remainderUnsigned(hash ushr 32, 8) / 100f
+    return Color.hsl(hue, saturation, lightness)
+}
+
+@Composable
 internal fun ItemsCard(section: HomeSection.Items, item: HomeItem, onClick: () -> Unit, modifier: Modifier) {
     MediaCard(
         title = item.name,
@@ -175,5 +232,6 @@ private val HomeSection.rowTitle: String?
         is HomeSection.Items -> title
         is HomeSection.Libraries -> title ?: "Libraries"
         is HomeSection.RecentlyAdded -> title
+        is HomeSection.Genres -> title ?: "Genres"
         is HomeSection.MediaBar -> null
     }

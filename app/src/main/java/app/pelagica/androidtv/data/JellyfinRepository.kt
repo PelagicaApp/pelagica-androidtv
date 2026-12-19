@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +20,7 @@ import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.authenticateUserByName
 import org.jellyfin.sdk.api.client.extensions.authenticateWithQuickConnect
 import org.jellyfin.sdk.api.client.extensions.authenticationApi
+import org.jellyfin.sdk.api.client.extensions.genreApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.mediaInfoApi
@@ -73,6 +75,8 @@ data class Library(
     val imageUrl: String?,
     val collectionType: CollectionType?,
 )
+
+data class Genre(val id: UUID, val name: String, val imageUrl: String?, val itemCount: Int)
 
 data class LibraryItem(val id: UUID, val name: String, val year: Int?, val imageUrl: String?)
 
@@ -391,6 +395,69 @@ class JellyfinRepository(context: Context) {
     suspend fun nextEpisode(seriesId: UUID): Episode? = request("next episode") {
         val nextUp = api.showApi.getNextUp(seriesId = seriesId, limit = 1).content.items.firstOrNull()
         (nextUp ?: api.showApi.getEpisodes(seriesId, limit = 1).content.items.firstOrNull())?.toEpisode()
+    }
+
+    suspend fun genres(limit: Int): List<Genre> = coroutineScope {
+        val genres = request("genres") {
+            api.genreApi.getGenres(
+                limit = limit,
+                includeItemTypes = GENRE_ITEM_TYPES,
+                sortBy = listOf(ItemSortBy.SORT_NAME),
+                sortOrder = listOf(SortOrder.ASCENDING),
+            ).content.items
+        }
+        genres
+            .map { genre ->
+                async {
+                    val sample = runCatching {
+                        request("genre items") {
+                            api.libraryApi.getItems(
+                                genreIds = listOf(genre.id),
+                                includeItemTypes = GENRE_ITEM_TYPES,
+                                recursive = true,
+                                sortBy = listOf(ItemSortBy.RANDOM),
+                                limit = 1,
+                                imageTypeLimit = 1,
+                                enableImageTypes = listOf(ImageType.BACKDROP, ImageType.PRIMARY),
+                            ).content
+                        }
+                    }.getOrNull()
+                    val item = sample?.items?.firstOrNull()
+                    Genre(
+                        id = genre.id,
+                        name = genre.name ?: "Genre",
+                        imageUrl = item?.let { it.landscapeImageUrl(maxWidth = 600) },
+                        itemCount = sample?.totalRecordCount ?: 0,
+                    )
+                }
+            }
+            .awaitAll()
+            .filter { it.itemCount > 0 }
+            .sortedWith(compareByDescending<Genre> { it.itemCount }.thenBy { it.name })
+    }
+
+    suspend fun genreItems(genreId: UUID, startIndex: Int, limit: Int): ItemPage = request("items") {
+        val result = api.libraryApi.getItems(
+            genreIds = listOf(genreId),
+            includeItemTypes = GENRE_ITEM_TYPES,
+            recursive = true,
+            sortBy = listOf(ItemSortBy.SORT_NAME),
+            sortOrder = listOf(SortOrder.ASCENDING),
+            startIndex = startIndex,
+            limit = limit,
+            imageTypeLimit = 1,
+            enableImageTypes = listOf(ImageType.PRIMARY),
+        ).content
+        ItemPage(result.items.map { it.toLibraryItem() }, result.totalRecordCount)
+    }
+
+    private fun BaseItemDto.landscapeImageUrl(maxWidth: Int): String? {
+        backdropImageTags?.firstOrNull()?.let { tag ->
+            return api.imageApi.getItemImageUrl(id, ImageType.BACKDROP, maxWidth = maxWidth, tag = tag)
+        }
+        return imageTags?.get(ImageType.PRIMARY)?.let { tag ->
+            api.imageApi.getItemImageUrl(id, ImageType.PRIMARY, maxWidth = maxWidth, tag = tag)
+        }
     }
 
     suspend fun homeItems(query: ItemsQuery, fallbackLimit: Int): List<HomeItem> = request("items") {
@@ -795,6 +862,8 @@ class JellyfinRepository(context: Context) {
         )
 
         /** What to list at the top level of each library type. */
+        val GENRE_ITEM_TYPES = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES)
+
         val LIBRARY_ITEM_TYPES = mapOf(
             CollectionType.MOVIES to BaseItemKind.MOVIE,
             CollectionType.TVSHOWS to BaseItemKind.SERIES,

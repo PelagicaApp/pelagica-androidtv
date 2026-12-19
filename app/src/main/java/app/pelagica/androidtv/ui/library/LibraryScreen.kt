@@ -30,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import app.pelagica.androidtv.data.Genre
+import app.pelagica.androidtv.data.ItemPage
 import app.pelagica.androidtv.data.JellyfinRepository
 import app.pelagica.androidtv.data.Library
 import app.pelagica.androidtv.data.LibraryItem
@@ -49,7 +51,14 @@ private const val PageSize = 60
 
 private const val PrefetchDistance = 24
 
-internal class LibraryBrowseState(val library: Library) {
+internal class LibraryBrowseState(
+    val id: UUID,
+    val title: String,
+    val loadPage: suspend JellyfinRepository.(startIndex: Int, limit: Int) -> ItemPage,
+) {
+    constructor(library: Library) : this(library.id, library.name, { start, limit -> libraryItems(library, start, limit) })
+    constructor(genre: Genre) : this(genre.id, genre.name, { start, limit -> genreItems(genre.id, start, limit) })
+
     val items = mutableStateListOf<LibraryItem>()
     var totalCount by mutableStateOf<Int?>(null)
     var error by mutableStateOf<String?>(null)
@@ -69,14 +78,13 @@ internal fun LibraryScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    val library = state.library
     val items = state.items
     var totalCount by state::totalCount
     var error by state::error
     val gridState = state.gridState
     val targetFocus = remember { FocusRequester() }
 
-    LaunchedEffect(library.id) {
+    LaunchedEffect(state.id) {
         snapshotFlow {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val hasMore = totalCount.let { it == null || items.size < it }
@@ -84,7 +92,7 @@ internal fun LibraryScreen(
         }
             .filter { it >= 0 }
             .collect { loaded ->
-                runCatching { jellyfin.libraryItems(library, startIndex = loaded, limit = PageSize) }
+                runCatching { state.loadPage(jellyfin, loaded, PageSize) }
                     .onSuccess { page ->
                         val known = items.mapTo(HashSet()) { it.id }
                         items += page.items.filter { it.id !in known }
@@ -118,7 +126,7 @@ internal fun LibraryScreen(
                     .padding(start = 6.dp, bottom = 4.dp),
             ) {
                 Text(
-                    text = library.name,
+                    text = state.title,
                     color = OnBackground,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.SemiBold,

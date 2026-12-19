@@ -44,6 +44,7 @@ internal fun Artwork(
     aspectRatio: Float,
     focused: Boolean,
     modifier: Modifier = Modifier,
+    colorFilter: ColorFilter? = null,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     var imageFailed by remember(imageUrl) { mutableStateOf(false) }
@@ -72,6 +73,7 @@ internal fun Artwork(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 onError = { imageFailed = true },
+                colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
         }
